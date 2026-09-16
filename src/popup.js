@@ -4,6 +4,7 @@ const els = {
   startAutofillBtn: document.getElementById("startAutofillBtn"),
   showProfilePanelBtn: document.getElementById("showProfilePanelBtn"),
   clearMarksBtn: document.getElementById("clearMarksBtn"),
+  openLearningBtn: document.getElementById("openLearningBtn"),
   updateStatus: document.getElementById("updateStatus"),
   checkUpdateBtn: document.getElementById("checkUpdateBtn"),
   openUpdateBtn: document.getElementById("openUpdateBtn")
@@ -11,6 +12,10 @@ const els = {
 
 const DEFAULT_START_LABEL = els.startAutofillBtn.textContent;
 const DEFAULT_CHECK_UPDATE_LABEL = els.checkUpdateBtn.textContent;
+const DEFAULT_LEARNING_LABEL = els.openLearningBtn.textContent;
+// Root-anchored: Firefox resolves relative paths against the popup document (src/), Chrome
+// against the extension root. A leading slash means the extension root in both.
+const CONTENT_SCRIPT_FILES = ["/src/profile-schema.js", "/src/content.js"];
 
 els.openOptions.addEventListener("click", () => chrome.runtime.openOptionsPage());
 els.startAutofillBtn.addEventListener("click", () => {
@@ -21,6 +26,9 @@ els.showProfilePanelBtn.addEventListener("click", () => {
 });
 els.clearMarksBtn.addEventListener("click", () => {
   void clearMarks();
+});
+els.openLearningBtn.addEventListener("click", () => {
+  void openLearningPanel();
 });
 els.checkUpdateBtn.addEventListener("click", () => {
   void checkUpdate();
@@ -55,6 +63,8 @@ function applyRuntimeState(state = {}, options = {}) {
   const busy = Boolean(state.autofillInProgress);
   els.startAutofillBtn.disabled = busy;
   els.startAutofillBtn.textContent = busy ? "扫描中..." : DEFAULT_START_LABEL;
+  const learningCount = Number(state.learningCount || 0);
+  els.openLearningBtn.textContent = learningCount > 0 ? `更新资料库（${learningCount} 处修改）` : DEFAULT_LEARNING_LABEL;
 
   if (options.updateStatus === false) {
     return;
@@ -72,7 +82,8 @@ function applyRuntimeState(state = {}, options = {}) {
 
   if (state.autofillSummary) {
     const summary = state.autofillSummary;
-    setStatus(`上次填写：已填写 ${summary.filled || 0} 项，待处理 ${getPendingCount(summary)} 项。${formatAiCompletionNote(summary.aiUsage || state.autofillAi || {})}`);
+    const missingNote = Number(summary.missing || 0) > 0 ? `，缺资料 ${summary.missing} 项` : "";
+    setStatus(`上次填写：已填写 ${summary.filled || 0} 项，待处理 ${getPendingCount(summary)} 项${missingNote}。${formatAiCompletionNote(summary.aiUsage || state.autofillAi || {})}`);
   }
 }
 
@@ -95,14 +106,15 @@ async function startAutofill() {
     const data = response?.data || {};
     if (data.ok) {
       if (data.filled != null) {
-        setStatus(`已完成一键填写：已填写 ${data.filled || 0} 项，待处理 ${getPendingCount(data)} 项。${formatAiCompletionNote(data.aiUsage || {})}`);
+        const missingNote = Number(data.missing || 0) > 0 ? `，资料库中没有的字段 ${data.missing} 项（橙色虚线）` : "";
+        setStatus(`已完成一键填写：已填写 ${data.filled || 0} 项，待处理 ${getPendingCount(data)} 项${missingNote}。${formatAiCompletionNote(data.aiUsage || {})}`);
       } else {
         setStatus("已完成扫描处理。页面上的橙色标记需要手动处理，也可以打开资料面板查看和复制资料。");
       }
     } else if (data.reason === "cancelled") {
       setStatus("已取消填写。");
     } else if (data.reason === "no candidates") {
-      setStatus(`没有找到可自动填写的字段。橙色标记需要手动处理，也可以打开资料面板查看和复制资料。${formatAiCompletionNote(data.aiUsage || {})}`);
+      setStatus(`没有找到可自动填写的字段。橙色标记需要手动处理（虚线表示资料库中没有该字段），也可以打开资料面板查看和复制资料。${formatAiCompletionNote(data.aiUsage || {})}`);
     } else if (data.reason === "busy") {
       setStatus("当前已有扫描任务在运行，请稍候。", true);
     } else if (data.reason) {
@@ -114,6 +126,17 @@ async function startAutofill() {
   } catch (error) {
     setStatus(`开始填写失败：${error.message}`, true);
     await syncRuntimeState({ updateStatus: false });
+  }
+}
+
+async function openLearningPanel() {
+  try {
+    const response = await sendToActiveTab({ type: "OJAF_OPEN_LEARNING_PANEL" });
+    const count = Number(response?.data?.count || 0);
+    setStatus(count > 0 ? `已打开更新资料库面板，共 ${count} 处修改待处理。` : "已打开更新资料库面板。填写完成后在页面上修改或补填的内容会记录在这里。");
+    await syncRuntimeState({ updateStatus: false });
+  } catch (error) {
+    setStatus(`打开失败：${error.message}`, true);
   }
 }
 
@@ -263,13 +286,13 @@ async function sendToActiveTab(message) {
     throw new Error("No active tab found.");
   }
 
-  await executeScript(tab.id, "src/content.js");
+  await executeScript(tab.id, CONTENT_SCRIPT_FILES);
 
   try {
     return await sendTabMessage(tab.id, message);
   } catch (firstError) {
     try {
-      await executeScript(tab.id, "src/content.js");
+      await executeScript(tab.id, CONTENT_SCRIPT_FILES);
       return await sendTabMessage(tab.id, message);
     } catch {
       throw firstError;
@@ -283,9 +306,9 @@ function queryTabs(query) {
   });
 }
 
-function executeScript(tabId, file) {
+function executeScript(tabId, files) {
   return new Promise((resolve, reject) => {
-    chrome.scripting.executeScript({ target: { tabId }, files: [file] }, () => {
+    chrome.scripting.executeScript({ target: { tabId }, files: Array.isArray(files) ? files : [files] }, () => {
       const error = chrome.runtime.lastError;
       if (error) {
         reject(new Error(error.message));

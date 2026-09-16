@@ -55,6 +55,20 @@
               <p class="hint">这里按通用网申栏目拆开填写。保存后资料只保存在本机浏览器里，需要迁移或备份时再导出资料备份。</p>
             </div>
           </div>
+          <div class="resume-parse" aria-label="上传简历自动解析">
+            <div>
+              <div class="resume-parse-title">上传简历自动解析（可选）</div>
+              <p class="hint">支持 PDF、DOCX、TXT、MD。文本在本机提取后，会把简历全文发送到下方配置的 API，由模型拆分到各模块字段。这是唯一会把简历具体内容发给 AI 的功能，点击后会再次确认。解析结果只写入编辑区，检查无误后再点“保存资料”。</p>
+            </div>
+            <div class="resume-parse-controls">
+              <button id="parseResume" class="secondary" type="button">上传简历自动解析</button>
+              <label class="checkline">
+                <input id="resumeParseOverwrite" type="checkbox" />
+                <span>覆盖已有值（不勾选时只填写空字段，已有内容的经历模块不改动）</span>
+              </label>
+            </div>
+            <p id="resumeParseFeedback" class="resume-parse-feedback" aria-live="polite"></p>
+          </div>
           <div id="profileSectionEditor" class="profile-section-editor"></div>
           <div class="actions profile-actions">
             <button id="saveProfile" type="button">保存资料</button>
@@ -65,6 +79,7 @@
           </div>
           <p id="profileFeedback" class="profile-feedback" aria-live="polite">资料加载后，编辑任意字段会在这里提示是否需要保存。</p>
           <input id="profileFileInput" type="file" accept="application/json,.json" hidden />
+          <input id="resumeFileInput" type="file" accept=".pdf,.docx,.txt,.md,application/pdf" hidden />
         </section>
 
         <aside class="resume-tips card">
@@ -88,6 +103,28 @@
             <button id="openUpdatePage" class="ghost" type="button">打开 Release 页面</button>
           </div>
           <p id="updateFeedback" class="update-feedback" aria-live="polite">正在读取更新状态...</p>
+        </section>
+
+        <section class="card preferences-card">
+          <h2>偏好设置</h2>
+          <label class="checkline">
+            <input id="prefLearnFromEdits" type="checkbox" />
+            <span>填写完成后自动记录页面修改（用于更新资料库）</span>
+          </label>
+          <p class="hint">开启后，点击“开始填写”之后你在网页上修改或补填的字段会被记录下来，页面右下角会提示“N 处修改”，点开即可勾选写回本机资料库。关闭后仍可在弹窗里手动点击“更新资料库”对比一次。记录的值只保存在本机，写入前必须由你逐项确认。</p>
+          <label class="checkline">
+            <input id="prefAutoClassifyLearning" type="checkbox" />
+            <span>打开"更新资料库"面板时自动用 AI 归类未匹配字段（只发送字段名）</span>
+          </label>
+          <label class="checkline">
+            <input id="prefAiValueMatching" type="checkbox" />
+            <span>允许 AI 帮选下拉/单选选项（会发送低敏感字段的值）</span>
+          </label>
+          <p class="hint">选项匹配用于"全日制 vs 全日制本科"、"硕士 vs 硕士研究生"这类措辞不一致的下拉框和单选题。开启后，本地规则匹配不到选项时，会把该字段的<strong>资料值和页面选项列表</strong>发给你配置的 API。只对学历、学位、学习形式、政治面貌、婚姻状况、民族、城市、是否类等低敏感字段生效；姓名、电话、证件号、地址、学号、薪资、家庭成员等永远不会发送。默认关闭。</p>
+          <div class="actions">
+            <button id="clearLearningRecords" class="ghost" type="button">清空暂存的修改记录</button>
+          </div>
+          <p id="preferencesFeedback" class="update-feedback" aria-live="polite"></p>
         </section>
 
         <form id="settingsForm" class="card">
@@ -198,6 +235,7 @@
     </main>
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 
+    <script src="./profile-schema.js"></script>
     <script src="./options.js"></script>
   </body>
 </html>

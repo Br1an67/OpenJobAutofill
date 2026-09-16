@@ -19,11 +19,20 @@ const fields = {
   profileNav: document.getElementById("profileNav"),
   profileTips: document.getElementById("profileTips"),
   profileFileInput: document.getElementById("profileFileInput"),
+  parseResumeButton: document.getElementById("parseResume"),
+  resumeFileInput: document.getElementById("resumeFileInput"),
+  resumeParseOverwrite: document.getElementById("resumeParseOverwrite"),
+  resumeParseFeedback: document.getElementById("resumeParseFeedback"),
   profileFeedback: document.getElementById("profileFeedback"),
   apiFeedback: document.getElementById("apiFeedback"),
   apiPreviewBox: document.getElementById("apiPreviewBox"),
   apiPreview: document.getElementById("apiPreview"),
   checkUpdateButton: document.getElementById("checkUpdate"),
+  prefLearnFromEdits: document.getElementById("prefLearnFromEdits"),
+  prefAutoClassifyLearning: document.getElementById("prefAutoClassifyLearning"),
+  prefAiValueMatching: document.getElementById("prefAiValueMatching"),
+  clearLearningButton: document.getElementById("clearLearningRecords"),
+  preferencesFeedback: document.getElementById("preferencesFeedback"),
   openUpdateButton: document.getElementById("openUpdatePage"),
   updateFeedback: document.getElementById("updateFeedback"),
   toast: document.getElementById("toast"),
@@ -35,6 +44,11 @@ const PROFILE_BACKUP_FORMAT = "OpenJobAutofillProfileBackup";
 const SAVE_API_LABEL = fields.saveApiButton?.textContent || "保存 API 设置";
 const SAVE_PROFILE_LABEL = fields.saveProfileButton?.textContent || "保存资料";
 const CHECK_UPDATE_LABEL = fields.checkUpdateButton?.textContent || "检查更新";
+const PARSE_RESUME_LABEL = fields.parseResumeButton?.textContent || "上传简历自动解析";
+const RESUME_FILE_MAX_BYTES = 15 * 1024 * 1024;
+const RESUME_TEXT_MAX_CHARS = 20000;
+const PDFJS_MODULE_PATH = "./vendor/pdf.min.mjs";
+const PDFJS_WORKER_PATH = "src/vendor/pdf.worker.min.mjs";
 const API_CONFIG_FIELD_KEYS = [
   "apiMode",
   "apiKey",
@@ -167,293 +181,10 @@ const RESUME_SECTION_GUIDE = [
   }
 ];
 
-const STRUCTURED_RESUME_SECTIONS = [
-  {
-    key: "basic",
-    title: "基本信息",
-    kind: "simple",
-    fields: profileFields([
-      "姓名",
-      "姓",
-      "名",
-      "英文名",
-      "姓（拼音）",
-      "名（拼音）",
-      "性别",
-      "出生日期",
-      "民族",
-      "国籍（国家或地区）",
-      "电话",
-      "邮箱",
-      "微信号",
-      "QQ",
-      "证件号码类型",
-      "证件号码",
-      "政治面貌",
-      "取得政治面貌时间",
-      "婚姻状况",
-      "户籍",
-      "户籍类型",
-      "籍贯",
-      "生源地",
-      "现居住城市",
-      "现居住详细地址",
-      "通讯地址",
-      "邮政编码",
-      "人事档案所在单位",
-      "身高",
-      "体重",
-      "血型",
-      "健康状况",
-      "特长",
-      "兴趣爱好",
-      "高考时间",
-      "高考分数",
-      "高考科目",
-      "工作年限",
-      "专业技术职称",
-      "紧急联系人",
-      "紧急联系人电话",
-      "与紧急联系人关系"
-    ])
-  },
-  {
-    key: "intention",
-    title: "求职意向",
-    kind: "repeat",
-    itemLabel: "求职意向",
-    defaultItems: 1,
-    fields: profileFields(["意向岗位", "预计入职时间", "当前薪资", "期望工作城市", "期望薪资", "面试城市", "是否接受调剂"])
-  },
-  {
-    key: "education",
-    title: "教育经历",
-    kind: "repeat",
-    itemLabel: "教育经历",
-    defaultItems: 1,
-    fields: profileFields([
-      "开始时间",
-      "结束时间",
-      "学校",
-      "专业",
-      "学号",
-      "学制",
-      "城市",
-      "学位",
-      "学历",
-      "学习形式",
-      "学校类别",
-      "录取批次",
-      "学院（院系）",
-      "培养方式",
-      "专业描述",
-      "专业课程",
-      "研究方向",
-      "毕业论文",
-      "成绩",
-      "班级排名",
-      "专业排名",
-      "学历证书编号",
-      "学位证书编号",
-      "辅导员姓名",
-      "辅导员联系方式",
-      "是否为海外教育经历",
-      "升学类型",
-      "考试分数",
-      "是否有转学经历"
-    ])
-  },
-  {
-    key: "internship",
-    title: "实习经历",
-    kind: "repeat",
-    itemLabel: "实习经历",
-    defaultItems: 1,
-    fields: profileFields([
-      "开始时间",
-      "结束时间",
-      "公司",
-      "部门",
-      "行业",
-      "地点",
-      "工资",
-      "职位",
-      "工作内容",
-      "工作成果",
-      "证明人姓名",
-      "证明人职位",
-      "证明人联系方式",
-      "离职原因"
-    ])
-  },
-  {
-    key: "work",
-    title: "工作经历",
-    kind: "repeat",
-    itemLabel: "工作经历",
-    defaultItems: 1,
-    fields: profileFields([
-      "开始时间",
-      "结束时间",
-      "公司",
-      "部门",
-      "行业",
-      "地点",
-      "工资",
-      "职位",
-      "工作内容",
-      "工作成果",
-      "证明人姓名",
-      "证明人职位",
-      "证明人联系方式",
-      "离职原因"
-    ])
-  },
-  {
-    key: "performance",
-    title: "绩效考核",
-    kind: "repeat",
-    itemLabel: "绩效考核",
-    defaultItems: 1,
-    fields: profileFields([
-      "考核年度",
-      "绩效考核等级",
-      "年度绩效排名",
-      "绩效证明人",
-      "绩效证明人联系方式",
-      "绩效说明"
-    ])
-  },
-  {
-    key: "project",
-    title: "项目经历/实践活动",
-    kind: "repeat",
-    itemLabel: "项目经历",
-    defaultItems: 1,
-    fields: profileFields([
-      "开始时间",
-      "结束时间",
-      "职位",
-      "部门",
-      "项目名称",
-      "参与人数",
-      "项目内容",
-      "实践方式",
-      "本人职责",
-      "项目成果",
-      "项目链接",
-      "证明人姓名",
-      "证明人职位",
-      "证明人联系方式"
-    ])
-  },
-  {
-    key: "student",
-    title: "干部任职经历（在校职务）",
-    kind: "repeat",
-    itemLabel: "干部任职经历",
-    defaultItems: 1,
-    fields: profileFields(["开始时间", "结束时间", "组织名称", "职位", "工作内容", "本人职责"])
-  },
-  {
-    key: "awards",
-    title: "奖惩情况",
-    kind: "repeat",
-    itemLabel: "奖惩",
-    defaultItems: 1,
-    fields: profileFields(["奖惩时间", "奖惩名称", "颁奖单位", "奖励等级", "奖惩描述", "证明人"])
-  },
-  {
-    key: "language",
-    title: "外语能力",
-    kind: "repeat",
-    itemLabel: "外语能力",
-    defaultItems: 1,
-    fields: profileFields(["获得时间", "外语种类", "证书名称（技能名称）", "成绩", "掌握程度", "听说能力", "读写能力", "有效期"])
-  },
-  {
-    key: "computer",
-    title: "计算机技能（IT技能）",
-    kind: "repeat",
-    itemLabel: "计算机技能",
-    defaultItems: 1,
-    fields: profileFields(["获得时间", "证书名称（技能名称）", "成绩", "掌握程度"])
-  },
-  {
-    key: "certificates",
-    title: "证书",
-    kind: "repeat",
-    itemLabel: "证书",
-    defaultItems: 1,
-    fields: profileFields(["证书获得时间", "证书名称（技能名称）", "证书编号", "授予单位", "证书说明"])
-  },
-  {
-    key: "family",
-    title: "家庭情况",
-    kind: "repeat",
-    itemLabel: "家庭情况",
-    defaultItems: 2,
-    fields: profileFields(["姓名", "关系", "出生日期", "电话", "公司", "职位", "政治面貌", "联系地址"])
-  },
-  {
-    key: "training",
-    title: "培训经历",
-    kind: "repeat",
-    itemLabel: "培训经历",
-    defaultItems: 1,
-    fields: profileFields(["开始时间", "结束时间", "培训名称", "培训机构", "培训地点", "培训课程", "培训获得证书", "培训内容"])
-  },
-  {
-    key: "papers",
-    title: "论文和著作",
-    kind: "repeat",
-    itemLabel: "论文和著作",
-    defaultItems: 1,
-    fields: profileFields(["发表时间", "刊物名称", "刊物层级", "论文名称", "论文描述"])
-  },
-  {
-    key: "patent",
-    title: "专利",
-    kind: "repeat",
-    itemLabel: "专利",
-    defaultItems: 1,
-    fields: profileFields(["发表时间", "专利名称", "专利编号", "专利类型", "专利成果"])
-  },
-  {
-    key: "self",
-    title: "自我描述",
-    kind: "simple",
-    fields: profileFields(["自我描述", "自我评价"])
-  },
-  {
-    key: "declarations",
-    title: "有关声明",
-    kind: "simple",
-    fields: profileFields([
-      "是否存在亲属在应聘单位工作",
-      "是否患有影响工作的疾病",
-      "是否存在不良行为记录",
-      "是否享有境外长期或永久居留权",
-      "是否拥有外国国籍",
-      "是否拥有境外永久居留权",
-      "是否同意背景调查",
-      "本人声明以上填写内容与事实完全相符"
-    ])
-  },
-  {
-    key: "other",
-    title: "其他信息",
-    kind: "simple",
-    fields: profileFields([
-      "受到奖励/学术成果",
-      "社会/校园活动",
-      "爱好及专长",
-      "招聘信息来源",
-      "GitHub",
-      "个人主页"
-    ])
-  }
-];
+const STRUCTURED_RESUME_SECTIONS = (globalThis.OJAF_PROFILE_SCHEMA || []).map((section) => ({
+  ...section,
+  fields: profileFields(section.fields)
+}));
 
 let activeProfileSectionKey = "";
 let profileSectionSyncFrame = 0;
@@ -491,11 +222,25 @@ fields.baseUrl.addEventListener("change", () => maybeAutoRefreshModelList());
 fields.customUrl.addEventListener("change", () => maybeAutoRefreshModelList());
 registerApiDirtyTracking();
 fields.profileFileInput.addEventListener("change", importProfileFromFile);
+fields.parseResumeButton?.addEventListener("click", beginResumeParse);
+fields.resumeFileInput?.addEventListener("change", parseResumeFromFile);
 fields.profileSectionEditor.addEventListener("input", handleProfileEditorInput);
 fields.profileSectionEditor.addEventListener("focusin", handleProfileSectionFocus);
 fields.profileSectionEditor.addEventListener("click", handleStructuredProfileClick);
 fields.checkUpdateButton?.addEventListener("click", () => {
   void checkUpdate();
+});
+fields.prefLearnFromEdits?.addEventListener("change", () => {
+  void savePreferences({ learnFromEdits: fields.prefLearnFromEdits.checked });
+});
+fields.prefAutoClassifyLearning?.addEventListener("change", () => {
+  void savePreferences({ autoClassifyLearning: fields.prefAutoClassifyLearning.checked });
+});
+fields.prefAiValueMatching?.addEventListener("change", () => {
+  void savePreferences({ aiValueMatching: fields.prefAiValueMatching.checked });
+});
+fields.clearLearningButton?.addEventListener("click", () => {
+  void clearLearningRecords();
 });
 fields.openUpdateButton?.addEventListener("click", () => {
   void openUpdatePage();
@@ -505,6 +250,7 @@ window.addEventListener("resize", scheduleProfileSectionSync);
 
 loadSettings();
 loadUpdateStatus();
+watchExternalProfileChanges();
 
 window.addEventListener("beforeunload", (event) => {
   if (!profileHasUnsavedChanges && !apiHasUnsavedChanges) {
@@ -519,6 +265,8 @@ async function loadSettings() {
   try {
     const settings = await sendRuntimeMessage({ type: "OJAF_GET_SETTINGS" });
     applyApiConfig(settings.apiConfig);
+    applyPreferences(settings.preferences);
+    void refreshLearningSummary();
     setApiSaved("API 设置已加载，当前没有未保存修改。");
     renderProfileNav();
     renderProfileTips(RESUME_SECTION_GUIDE[0]?.key);
@@ -682,6 +430,7 @@ async function saveProfile() {
     setProfileFeedback("正在保存资料...", "busy");
     showToast("正在保存资料...", "busy", 1600);
     const profileV2 = collectProfileV2FromEditor();
+    markSelfProfileWrite();
     await sendRuntimeMessage({
       type: "OJAF_SAVE_SETTINGS",
       payload: { profileV2 }
@@ -730,6 +479,7 @@ async function importProfileFromFile() {
     const text = await file.text();
     const profileV2 = parseImportedProfileBackup(text);
     renderProfileSectionEditor(profileV2);
+    markSelfProfileWrite();
     await sendRuntimeMessage({
       type: "OJAF_SAVE_SETTINGS",
       payload: { profileV2 }
@@ -744,6 +494,425 @@ async function importProfileFromFile() {
   } finally {
     fields.profileFileInput.value = "";
   }
+}
+
+async function beginResumeParse() {
+  const apiConfig = collectApiConfig();
+  if (!hasUsableApiConfig(apiConfig)) {
+    setResumeParseFeedback("请先在下方 API 设置中填写 Base URL 和模型名（或自定义接口地址），简历解析需要调用 AI 接口。", "error");
+    return;
+  }
+
+  // Firefox only allows permissions.request() synchronously inside a user input handler,
+  // so the host permission is requested here, before any await and before the file picker opens.
+  let granted = false;
+  const startedAt = Date.now();
+  try {
+    granted = await ensureApiHostPermissions(apiConfig, { prompt: true });
+  } catch (error) {
+    setResumeParseFeedback(`申请 API 域名访问权限失败：${error.message}`, "error");
+    return;
+  }
+  if (!granted) {
+    setResumeParseFeedback("未授权 API 域名访问权限，无法解析简历。", "error");
+    return;
+  }
+
+  setResumeParseFeedback("");
+  fields.resumeFileInput?.click();
+  if (Date.now() - startedAt > 400) {
+    // A permission prompt was most likely shown; some browsers drop the user gesture afterwards.
+    setResumeParseFeedback("已授权 API 域名访问。如果没有弹出文件选择框，请再点一次按钮。");
+  }
+}
+
+async function parseResumeFromFile() {
+  const file = fields.resumeFileInput.files?.[0];
+  if (!file) {
+    return;
+  }
+
+  try {
+    setResumeParseBusy(true);
+    if (file.size > RESUME_FILE_MAX_BYTES) {
+      throw new Error("文件超过 15MB，请压缩或另存为文本后再试。");
+    }
+
+    const apiConfig = collectApiConfig();
+    if (!hasUsableApiConfig(apiConfig)) {
+      throw new Error("请先在下方 API 设置中填写 Base URL 和模型名（或自定义接口地址），简历解析需要调用 AI 接口。");
+    }
+
+    // The host permission was requested in the button click handler; here we only verify it.
+    const hasApiPermission = await ensureApiHostPermissions(apiConfig, { prompt: false });
+    if (!hasApiPermission) {
+      throw new Error("未授权 API 域名访问权限。请重新点击“上传简历自动解析”，并在浏览器提示中允许访问。");
+    }
+
+    setResumeParseFeedback(`正在本机提取《${file.name}》的文本...`, "busy");
+    const extracted = await extractResumeText(file);
+    const resumeText = extracted.text;
+    if (!resumeText) {
+      throw new Error(
+        extracted.kind === "pdf"
+          ? "没有从 PDF 中提取到文字。扫描件或纯图片 PDF 无法解析，请改用 DOCX 或文本文件。"
+          : "没有从文件中提取到文字。"
+      );
+    }
+
+    const truncated = resumeText.length > RESUME_TEXT_MAX_CHARS;
+    const sendText = truncated ? resumeText.slice(0, RESUME_TEXT_MAX_CHARS) : resumeText;
+    const confirmed = window.confirm(
+      [
+        `即将把《${file.name}》的简历全文（约 ${sendText.length} 字${truncated ? `，已截断到前 ${RESUME_TEXT_MAX_CHARS} 字` : ""}）发送到：`,
+        describeApiTarget(apiConfig),
+        "",
+        "这是本插件唯一会把简历具体内容发给 AI 的功能，姓名、电话、经历等都会离开本机。",
+        apiHasUnsavedChanges ? "当前使用的是尚未保存的 API 表单值。" : "",
+        fields.resumeParseOverwrite?.checked
+          ? "解析结果会覆盖编辑区中已有的值。"
+          : "解析结果只填写空字段，已有内容的经历模块不改动。",
+        "",
+        "是否继续？"
+      ]
+        .filter((line) => line !== "")
+        .join("\n")
+    );
+    if (!confirmed) {
+      setResumeParseFeedback("已取消，简历内容没有发送。");
+      return;
+    }
+
+    setResumeParseFeedback("正在调用 AI 解析简历，通常需要十几秒到一分钟...", "busy");
+    setStatus("正在调用 AI 解析简历...");
+    const result = await sendRuntimeMessage({
+      type: "OJAF_PARSE_RESUME",
+      payload: {
+        apiConfig,
+        resumeText: sendText,
+        catalog: buildResumeSectionCatalog()
+      }
+    });
+
+    const current = collectProfileV2FromEditor();
+    const merge = mergeParsedResumeIntoProfile(current, result.profileV2, Boolean(fields.resumeParseOverwrite?.checked));
+    if (merge.filledFields === 0 && merge.filledItems === 0) {
+      setResumeParseFeedback(
+        merge.skippedSections.length > 0
+          ? `AI 返回了内容，但对应模块已有资料，未改动：${merge.skippedSections.join("、")}。勾选“覆盖已有值”可替换。`
+          : "AI 没有返回可用的字段内容，请检查简历文本或换个模型再试。",
+        "error"
+      );
+      return;
+    }
+
+    renderProfileSectionEditor(merge.profileV2);
+    const summary = [
+      `已写入 ${merge.filledFields} 个字段`,
+      merge.filledItems > 0 ? `${merge.filledItems} 条经历` : "",
+      merge.skippedSections.length > 0 ? `未改动已有模块：${merge.skippedSections.join("、")}` : "",
+      result.truncated ? "简历过长已截断" : ""
+    ]
+      .filter(Boolean)
+      .join("；");
+    setResumeParseFeedback(`${summary}。请逐项检查，确认后点击“保存资料”。`, "saved");
+    setProfileDirty("简历解析结果已写入编辑区，检查后记得点击保存资料。");
+    setStatus(`简历解析完成：${summary}。${result.notes?.length ? `\nAI 备注：${result.notes.join("；")}` : ""}`);
+    showToast("简历解析完成，请检查后保存。");
+    setActiveProfileSection(merge.firstSectionKey || RESUME_SECTION_GUIDE[0]?.key, { force: true });
+  } catch (error) {
+    setResumeParseFeedback(`解析失败：${error.message}`, "error");
+    setStatus(`简历解析失败：${error.message}`, true);
+    showToast(`简历解析失败：${error.message}`, "error");
+  } finally {
+    setResumeParseBusy(false);
+    fields.resumeFileInput.value = "";
+  }
+}
+
+function setResumeParseBusy(isBusy) {
+  if (!fields.parseResumeButton) {
+    return;
+  }
+  fields.parseResumeButton.disabled = isBusy;
+  fields.parseResumeButton.textContent = isBusy ? "解析中..." : PARSE_RESUME_LABEL;
+}
+
+function setResumeParseFeedback(message, state = "") {
+  if (!fields.resumeParseFeedback) {
+    return;
+  }
+  fields.resumeParseFeedback.textContent = message;
+  fields.resumeParseFeedback.classList.toggle("is-busy", state === "busy");
+  fields.resumeParseFeedback.classList.toggle("is-saved", state === "saved");
+  fields.resumeParseFeedback.classList.toggle("error", state === "error");
+}
+
+function hasUsableApiConfig(apiConfig) {
+  if (apiConfig.mode === "custom") {
+    return Boolean(apiConfig.customUrl);
+  }
+  return Boolean(apiConfig.baseUrl && apiConfig.model);
+}
+
+function describeApiTarget(apiConfig) {
+  const url = apiConfig.mode === "custom" ? apiConfig.customUrl : apiConfig.baseUrl;
+  let host = url;
+  try {
+    host = new URL(url).host;
+  } catch {
+    // keep raw value
+  }
+  return apiConfig.mode === "custom" ? `自定义接口 ${host}` : `${host}，模型 ${apiConfig.model}`;
+}
+
+function buildResumeSectionCatalog() {
+  return STRUCTURED_RESUME_SECTIONS.map((section) => ({
+    key: section.key,
+    title: section.title,
+    kind: section.kind,
+    itemLabel: section.itemLabel || "",
+    fields: section.fields.map((field) => field.label)
+  }));
+}
+
+function mergeParsedResumeIntoProfile(current, parsedProfile, overwrite) {
+  const profileV2 = normalizeProfileV2(current);
+  const parsedSections = isPlainObject(parsedProfile?.sections) ? parsedProfile.sections : {};
+  const stats = { filledFields: 0, filledItems: 0, skippedSections: [], firstSectionKey: "" };
+
+  for (const config of STRUCTURED_RESUME_SECTIONS) {
+    const incoming = parsedSections[config.key];
+    if (!incoming) {
+      continue;
+    }
+    const target = profileV2.sections[config.key];
+
+    if (config.kind === "repeat") {
+      const items = Array.isArray(incoming.items) ? incoming.items.map(normalizeProfileItem).filter(hasStructuredItemData) : [];
+      if (items.length === 0) {
+        continue;
+      }
+      if (target.items.length > 0 && !overwrite) {
+        stats.skippedSections.push(config.title);
+        continue;
+      }
+      target.items = items.map((item, index) => ({
+        ...item,
+        title: item.title || `${config.itemLabel || config.title} ${index + 1}`
+      }));
+      stats.filledItems += items.length;
+      stats.filledFields += items.reduce((sum, item) => sum + Object.keys(item.values).length + item.custom.length, 0);
+      stats.firstSectionKey ||= config.key;
+      continue;
+    }
+
+    const values = normalizeValuesObject(incoming.values);
+    for (const [label, value] of Object.entries(values)) {
+      if (target.values[label] && !overwrite) {
+        continue;
+      }
+      if (target.values[label] !== value) {
+        stats.filledFields += 1;
+      }
+      target.values[label] = value;
+      stats.firstSectionKey ||= config.key;
+    }
+
+    for (const row of normalizeCustomRows(incoming.custom)) {
+      const existing = target.custom.find((item) => item.label === row.label);
+      if (existing) {
+        if (overwrite && existing.value !== row.value) {
+          existing.value = row.value;
+          stats.filledFields += 1;
+        }
+        continue;
+      }
+      target.custom.push(row);
+      stats.filledFields += 1;
+      stats.firstSectionKey ||= config.key;
+    }
+  }
+
+  return { profileV2, ...stats };
+}
+
+async function extractResumeText(file) {
+  const name = String(file.name || "").toLowerCase();
+  const kind = name.endsWith(".pdf") || file.type === "application/pdf"
+    ? "pdf"
+    : name.endsWith(".docx")
+      ? "docx"
+      : name.endsWith(".txt") || name.endsWith(".md") || file.type.startsWith("text/")
+        ? "text"
+        : "";
+
+  if (!kind) {
+    throw new Error("不支持的文件格式。请使用 PDF、DOCX、TXT 或 MD；旧版 .doc 请先另存为 .docx。");
+  }
+
+  let text = "";
+  if (kind === "text") {
+    text = await file.text();
+  } else if (kind === "docx") {
+    text = await extractDocxText(await file.arrayBuffer());
+  } else {
+    text = await extractPdfText(await file.arrayBuffer());
+  }
+
+  return { kind, text: normalizeResumeText(text) };
+}
+
+function normalizeResumeText(text) {
+  return String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+let pdfjsModulePromise = null;
+
+async function extractPdfText(arrayBuffer) {
+  if (!pdfjsModulePromise) {
+    pdfjsModulePromise = import(PDFJS_MODULE_PATH).then((module) => {
+      module.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL(PDFJS_WORKER_PATH);
+      return module;
+    });
+  }
+  const pdfjs = await pdfjsModulePromise;
+  const loadingTask = pdfjs.getDocument({ data: arrayBuffer, isEvalSupported: false });
+
+  try {
+    const pdfDocument = await loadingTask.promise;
+    const pages = [];
+    for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
+      const page = await pdfDocument.getPage(pageNumber);
+      const content = await page.getTextContent();
+      pages.push(joinPdfTextItems(content.items));
+      page.cleanup();
+    }
+    return pages.join("\n\n");
+  } finally {
+    await loadingTask.destroy();
+  }
+}
+
+function joinPdfTextItems(items) {
+  let text = "";
+  let lastY = null;
+  for (const item of items) {
+    if (typeof item.str !== "string") {
+      continue;
+    }
+    const y = Array.isArray(item.transform) ? Math.round(item.transform[5]) : lastY;
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
+      if (!text.endsWith("\n")) {
+        text += "\n";
+      }
+    } else if (text && !text.endsWith("\n") && item.str && !/^[\s，。、；：）】》]/.test(item.str) && !/[\s（【《]$/.test(text) && /[A-Za-z0-9]$/.test(text) && /^[A-Za-z0-9]/.test(item.str)) {
+      text += " ";
+    }
+    text += item.str;
+    if (item.hasEOL) {
+      text += "\n";
+    }
+    lastY = y;
+  }
+  return text;
+}
+
+async function extractDocxText(arrayBuffer) {
+  const entries = readZipCentralDirectory(arrayBuffer);
+  const entry = entries.get("word/document.xml");
+  if (!entry) {
+    throw new Error("不是有效的 DOCX 文件（缺少 word/document.xml）。");
+  }
+  const xml = await readZipEntryText(arrayBuffer, entry);
+  return docxXmlToText(xml);
+}
+
+function readZipCentralDirectory(arrayBuffer) {
+  const view = new DataView(arrayBuffer);
+  const bytes = new Uint8Array(arrayBuffer);
+  const entries = new Map();
+
+  let eocd = -1;
+  for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 22 - 65535); offset -= 1) {
+    if (view.getUint32(offset, true) === 0x06054b50) {
+      eocd = offset;
+      break;
+    }
+  }
+  if (eocd < 0) {
+    throw new Error("文件不是有效的 DOCX（zip 结构损坏）。");
+  }
+
+  const entryCount = view.getUint16(eocd + 10, true);
+  let offset = view.getUint32(eocd + 16, true);
+  const decoder = new TextDecoder("utf-8");
+
+  for (let index = 0; index < entryCount; index += 1) {
+    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) {
+      break;
+    }
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localHeaderOffset = view.getUint32(offset + 42, true);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+    entries.set(name, { method, compressedSize, localHeaderOffset });
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+
+  return entries;
+}
+
+async function readZipEntryText(arrayBuffer, entry) {
+  const view = new DataView(arrayBuffer);
+  const start = entry.localHeaderOffset;
+  if (view.getUint32(start, true) !== 0x04034b50) {
+    throw new Error("DOCX 内部条目损坏。");
+  }
+  const nameLength = view.getUint16(start + 26, true);
+  const extraLength = view.getUint16(start + 28, true);
+  const dataStart = start + 30 + nameLength + extraLength;
+  const compressed = new Uint8Array(arrayBuffer, dataStart, entry.compressedSize);
+
+  if (entry.method === 0) {
+    return new TextDecoder("utf-8").decode(compressed);
+  }
+  if (entry.method !== 8) {
+    throw new Error(`DOCX 使用了不支持的压缩方式（${entry.method}）。`);
+  }
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("当前浏览器不支持解压 DOCX，请改用 PDF 或文本文件。");
+  }
+
+  const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Response(stream).text();
+}
+
+function docxXmlToText(xml) {
+  return String(xml)
+    .replace(/<w:tab\b[^>]*\/>/g, "\t")
+    .replace(/<w:(?:br|cr)\b[^>]*\/>/g, "\n")
+    .replace(/<\/w:p>(?=\s*<\/w:tc>)/g, "")
+    .replace(/<\/w:p>/g, "\n")
+    .replace(/<\/w:tc>/g, "\t")
+    .replace(/<\/w:tr>/g, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_match, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_match, code) => String.fromCodePoint(Number(code)));
 }
 
 function resetProfile() {
@@ -764,12 +933,108 @@ async function clearLocalData() {
   }
 
   try {
+    markSelfProfileWrite();
     await sendRuntimeMessage({ type: "OJAF_CLEAR_SETTINGS" });
     await loadSettings();
     setStatus("本地数据已清空，已恢复默认模板。");
   } catch (error) {
     setStatus(`清空失败：${error.message}`, true);
   }
+}
+
+// The learning panel on a job page writes to the same profile; keep this editor in sync so a
+// later "保存资料" click here does not overwrite what was just written back.
+let selfProfileWriteAt = 0;
+
+function markSelfProfileWrite() {
+  selfProfileWriteAt = Date.now();
+}
+
+function watchExternalProfileChanges() {
+  if (!chrome?.storage?.onChanged) {
+    return;
+  }
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local" || !changes.profileV2) {
+      return;
+    }
+    if (Date.now() - selfProfileWriteAt < 5000) {
+      return; // this page just saved; not an external change
+    }
+    const incoming = normalizeProfileV2(changes.profileV2.newValue || createEmptyProfileV2());
+    if (!profileHasUnsavedChanges) {
+      renderProfileSectionEditor(incoming);
+      setProfileSaved("资料已更新（来自“更新资料库”或其他窗口），编辑区已刷新。");
+      showToast("资料已刷新：其他页面写回了新内容。");
+      return;
+    }
+    setProfileFeedback("其他页面刚写回了资料，但这里有未保存修改。点击“保存资料”会覆盖那些写回内容；如需保留，请先刷新本页再编辑。", "error");
+    showToast("注意：资料在其他页面被更新，保存前请先刷新本页。", "error", 5000);
+  });
+}
+
+function applyPreferences(preferences = {}) {
+  if (fields.prefLearnFromEdits) {
+    fields.prefLearnFromEdits.checked = preferences?.learnFromEdits !== false;
+  }
+  if (fields.prefAutoClassifyLearning) {
+    fields.prefAutoClassifyLearning.checked = preferences?.autoClassifyLearning !== false;
+  }
+  if (fields.prefAiValueMatching) {
+    fields.prefAiValueMatching.checked = preferences?.aiValueMatching === true;
+  }
+}
+
+async function savePreferences(patch) {
+  try {
+    await sendRuntimeMessage({ type: "OJAF_SAVE_SETTINGS", payload: { preferences: patch } });
+    const messages = {
+      learnFromEdits: patch.learnFromEdits === false ? "已关闭自动记录；仍可在弹窗里手动点击“更新资料库”。" : "已开启：填写后会自动记录页面修改。",
+      autoClassifyLearning: patch.autoClassifyLearning === false ? "已关闭：打开面板时不再自动调用 AI 归类。" : "已开启：打开面板时自动用 AI 归类未匹配字段（只发字段名）。",
+      aiValueMatching: patch.aiValueMatching === true ? "已开启 AI 选项匹配：低敏感字段的值会在本地匹配失败时发给 API。" : "已关闭 AI 选项匹配：不会发送任何资料值。"
+    };
+    const key = Object.keys(patch)[0];
+    setPreferencesFeedback(messages[key] || "偏好已保存。", "saved");
+  } catch (error) {
+    setPreferencesFeedback(`保存偏好失败：${error.message}`, "error");
+  }
+}
+
+async function refreshLearningSummary() {
+  if (!fields.clearLearningButton) {
+    return;
+  }
+  try {
+    const state = await sendRuntimeMessage({ type: "OJAF_GET_LEARNING_STATE" });
+    const count = Array.isArray(state?.records) ? state.records.length : 0;
+    fields.clearLearningButton.textContent = count > 0 ? `清空暂存的修改记录（${count} 条）` : "清空暂存的修改记录";
+    fields.clearLearningButton.disabled = count === 0;
+  } catch {
+    fields.clearLearningButton.disabled = true;
+  }
+}
+
+async function clearLearningRecords() {
+  const confirmed = window.confirm("这会删除所有页面暂存、尚未写入资料库的修改记录，是否继续？");
+  if (!confirmed) {
+    return;
+  }
+  try {
+    const result = await sendRuntimeMessage({ type: "OJAF_DISCARD_LEARNING_RECORDS", payload: { all: true } });
+    setPreferencesFeedback(`已清空 ${result?.removed || 0} 条暂存记录。`, "saved");
+    await refreshLearningSummary();
+  } catch (error) {
+    setPreferencesFeedback(`清空失败：${error.message}`, "error");
+  }
+}
+
+function setPreferencesFeedback(message, state = "") {
+  if (!fields.preferencesFeedback) {
+    return;
+  }
+  fields.preferencesFeedback.textContent = message;
+  fields.preferencesFeedback.classList.toggle("is-saved", state === "saved");
+  fields.preferencesFeedback.classList.toggle("error", state === "error");
 }
 
 async function loadUpdateStatus() {

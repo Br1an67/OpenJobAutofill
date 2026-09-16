@@ -1,5 +1,5 @@
 (() => {
-  const SCRIPT_VERSION = "0.8.7-ai-first-cn";
+  const SCRIPT_VERSION = "0.9.0-learn-from-edits";
 
   if (window.__OJAF_AUTOFILL_VERSION__ === SCRIPT_VERSION) {
     return;
@@ -14,6 +14,10 @@
   const STYLE_ID = "ojaf-autofill-style";
   const PANEL_ID = "ojaf-profile-panel";
   const FLOAT_ID = "ojaf-floating-status";
+  const LEARNING_PANEL_ID = "ojaf-learning-panel";
+  const LEARNING_DIFF_DEBOUNCE_MS = 400;
+  const LEARNING_SYNC_DEBOUNCE_MS = 500;
+  const PROFILE_SCHEMA = Array.isArray(globalThis.OJAF_PROFILE_SCHEMA) ? globalThis.OJAF_PROFILE_SCHEMA : [];
   const PANEL_HIDDEN_ATTR = "data-ojaf-hidden";
   const PANEL_COLLAPSED_ATTR = "data-ojaf-collapsed";
   const MAX_EDIT_EXPANSIONS = 20;
@@ -36,6 +40,19 @@
   let autofillRunId = 0;
   let autofillProgressTimer = null;
   let autofillAiState = createAutofillAiState();
+  let learningBaseline = null;
+  let learningRecords = [];
+  let learningOtherRecords = [];
+  let learningTrackingEnabled = true;
+  let learningAutoClassify = true;
+  let aiValueMatchingEnabled = false;
+  let currentApiUsable = false;
+  const aiOptionMatchCache = new Map();
+  let learningListenersAttached = false;
+  let learningSyncTimer = null;
+  let learningDiffTimers = new Map();
+  let learningPanel = null;
+  let learningPanelBusy = false;
 
   const CONTROL_SELECTOR = [
     'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"])',
@@ -945,7 +962,9 @@
       autofillInProgress,
       autofillProgress: { ...autofillProgress },
       autofillSummary: autofillSummary ? { ...autofillSummary } : null,
-      autofillAi: getAutofillAiSnapshot()
+      autofillAi: getAutofillAiSnapshot(),
+      learningCount: learningRecords.length,
+      learningBaselineReady: Boolean(learningBaseline)
     };
   }
 
@@ -2134,6 +2153,11 @@
         outline-offset: 2px !important;
         box-shadow: 0 0 0 4px rgba(245, 166, 35, 0.18) !important;
       }
+      [${MARK_ATTR}="missing"] {
+        outline: 2px dashed #d9822b !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 4px rgba(217, 130, 43, 0.12) !important;
+      }
       #${FLOAT_ID} {
         position: fixed;
         right: 18px;
@@ -2245,6 +2269,240 @@
       }
       #${FLOAT_ID} .arf-float-chip.is-warn strong {
         color: #bf7a18;
+      }
+      #${FLOAT_ID} .arf-float-chip.is-missing {
+        border: 1px dashed rgba(217, 130, 43, 0.7);
+      }
+      #${FLOAT_ID} .arf-float-chip.is-missing strong {
+        color: #d9822b;
+      }
+      #${FLOAT_ID} .arf-float-chip.is-learn {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border: 1px solid rgba(15, 107, 79, 0.35);
+        background: rgba(15, 107, 79, 0.08);
+        color: #0f6b4f;
+        font: inherit;
+        cursor: pointer;
+      }
+      #${FLOAT_ID} .arf-float-chip.is-learn strong {
+        display: inline;
+        color: #0f6b4f;
+        font-size: 16px;
+      }
+      #${LEARNING_PANEL_ID} {
+        position: fixed;
+        top: 8px;
+        right: 0;
+        width: min(470px, calc(100vw - 28px));
+        max-height: calc(100dvh - 16px);
+        display: flex;
+        flex-direction: column;
+        border: 1px solid rgba(38, 58, 44, 0.14);
+        border-radius: 18px 0 0 18px;
+        background: linear-gradient(180deg, rgba(255, 253, 247, 0.99), rgba(249, 244, 234, 0.98));
+        box-shadow: 0 18px 58px rgba(32, 33, 36, 0.2);
+        z-index: 2147483646;
+        color: #202124;
+        font: 13px/1.45 ui-serif, Georgia, "Times New Roman", "Noto Serif SC", serif;
+      }
+      #${LEARNING_PANEL_ID}[hidden] {
+        display: none;
+      }
+      #${LEARNING_PANEL_ID} * {
+        box-sizing: border-box;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 14px 16px 10px;
+        border-bottom: 1px solid rgba(38, 58, 44, 0.1);
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-title {
+        font-size: 16px;
+        font-weight: 700;
+        color: #26231e;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-sub {
+        margin-top: 3px;
+        font-size: 12px;
+        color: #6f6a60;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-close {
+        border: 0;
+        background: transparent;
+        color: #6f6a60;
+        font-size: 20px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-list {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 8px 12px;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-group {
+        margin: 10px 4px 6px;
+        font-size: 12px;
+        font-weight: 700;
+        color: #6f6a60;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-item {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 8px;
+        padding: 10px;
+        margin-bottom: 8px;
+        border: 1px solid rgba(38, 58, 44, 0.1);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.72);
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-item.is-unready {
+        border-style: dashed;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-item input[type="checkbox"] {
+        margin-top: 3px;
+        width: 15px;
+        height: 15px;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-body {
+        min-width: 0;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 4px;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-badge {
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        background: rgba(15, 107, 79, 0.12);
+        color: #0f6b4f;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-badge.is-add {
+        background: rgba(31, 90, 160, 0.12);
+        color: #1f5aa0;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-badge.is-alias {
+        background: rgba(98, 71, 170, 0.12);
+        color: #6247aa;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-hint {
+        margin: 2px 0 4px;
+        font-size: 12px;
+        color: #6f6a60;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-badge.is-custom,
+      #${LEARNING_PANEL_ID} .arf-learn-badge.is-unresolved {
+        background: rgba(191, 122, 24, 0.14);
+        color: #bf7a18;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-field {
+        font-weight: 700;
+        color: #26231e;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-page {
+        font-size: 11px;
+        color: #8a847a;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-target {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        color: #4b463e;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-target select {
+        max-width: 100%;
+        padding: 2px 6px;
+        border: 1px solid rgba(38, 58, 44, 0.25);
+        border-radius: 8px;
+        background: #fffdf8;
+        color: #26231e;
+        font: inherit;
+        font-size: 12px;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-values {
+        margin-top: 4px;
+        color: #4b463e;
+        word-break: break-all;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-values s {
+        color: #8a847a;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-values strong {
+        color: #0f6b4f;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-ignore {
+        align-self: start;
+        border: 0;
+        background: transparent;
+        color: #8a847a;
+        font-size: 16px;
+        cursor: pointer;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-empty {
+        padding: 24px 12px;
+        text-align: center;
+        color: #6f6a60;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-foot {
+        padding: 10px 14px 14px;
+        border-top: 1px solid rgba(38, 58, 44, 0.1);
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-privacy {
+        margin-bottom: 8px;
+        font-size: 11px;
+        color: #6f6a60;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-status {
+        min-height: 1.3em;
+        margin-bottom: 8px;
+        font-size: 12px;
+        color: #4b463e;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-status.is-error {
+        color: #a94040;
+        font-weight: 700;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-actions button {
+        flex: 1;
+        min-height: 34px;
+        border: 0;
+        border-radius: 11px;
+        background: #0f6b4f;
+        color: #fff;
+        font: inherit;
+        cursor: pointer;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-actions button.secondary {
+        border: 1px solid #0f6b4f;
+        background: transparent;
+        color: #0f6b4f;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-actions button.ghost {
+        border: 1px solid rgba(38, 58, 44, 0.25);
+        background: transparent;
+        color: #6f6a60;
+      }
+      #${LEARNING_PANEL_ID} .arf-learn-actions button:disabled {
+        opacity: 0.55;
+        cursor: default;
       }
       #${FLOAT_ID} .arf-float-actions {
         display: flex;
@@ -2670,6 +2928,7 @@
       failed,
       skipped,
       pending: Number(summary?.pending ?? skipped + failed),
+      missing: Number(summary?.missing || 0),
       total: Number(summary?.total || 0),
       message: normalizeText(summary?.message || "", 160),
       aiUsage: sanitizeAutofillAiUsage(summary?.aiUsage || getAutofillAiSnapshot())
@@ -2678,7 +2937,7 @@
   }
 
   function renderFloatingStatus() {
-    const shouldShow = Boolean(autofillProgress.active || autofillSummary);
+    const shouldShow = Boolean(autofillProgress.active || autofillSummary || learningRecords.length > 0);
     const floating = ensureFloatingStatus();
     floating.hidden = !shouldShow;
     if (!shouldShow) {
@@ -2718,27 +2977,62 @@
     }
 
     const summary = autofillSummary || {};
-    const modeBadge = getAutofillCompletionBadgeText(summary.aiUsage || autofillAiState);
+    const learningCount = learningRecords.length;
+    const modeBadge = autofillSummary ? getAutofillCompletionBadgeText(summary.aiUsage || autofillAiState) : "";
     if (title) {
-      title.textContent = "填写完成";
+      title.textContent = autofillSummary ? "填写完成" : "资料更新建议";
     }
     if (detail) {
-      detail.textContent = summary.message || "请直接在页面上检查绿色已填写和橙色待处理标记。";
+      detail.textContent = autofillSummary
+        ? summary.message || "请直接在页面上检查绿色已填写和橙色待处理标记。"
+        : `本页有 ${learningCount} 处修改可以写入本机资料库。`;
     }
     if (progress) {
       progress.hidden = true;
     }
     if (chips) {
       chips.hidden = false;
-      chips.innerHTML = `
-        <div class="arf-float-chip is-ok"><strong>${summary.filled || 0}</strong>已填写</div>
-        <div class="arf-float-chip is-warn"><strong>${summary.pending || 0}</strong>待处理</div>
-      `;
+      chips.textContent = "";
+      if (autofillSummary) {
+        const missing = Number(summary.missing || 0);
+        chips.style.gridTemplateColumns = `repeat(${missing > 0 ? 3 : 2}, minmax(0, 1fr))`;
+        chips.append(
+          createFloatChip("is-ok", summary.filled || 0, "已填写"),
+          createFloatChip("is-warn", summary.pending || 0, "待处理")
+        );
+        if (missing > 0) {
+          chips.append(createFloatChip("is-missing", missing, "缺资料"));
+        }
+      } else {
+        chips.style.gridTemplateColumns = "";
+      }
+      if (learningCount > 0) {
+        const learnChip = document.createElement("button");
+        learnChip.type = "button";
+        learnChip.className = "arf-float-chip is-learn";
+        learnChip.dataset.action = "float-learn";
+        const count = document.createElement("strong");
+        count.textContent = String(learningCount);
+        learnChip.append(count, document.createTextNode("处修改 · 点击更新资料库"));
+        learnChip.addEventListener("click", () => {
+          void openLearningPanel();
+        });
+        chips.append(learnChip);
+      }
     }
     if (aiFlag) {
       aiFlag.hidden = !modeBadge;
       aiFlag.textContent = modeBadge || "";
     }
+  }
+
+  function createFloatChip(className, count, label) {
+    const chip = document.createElement("div");
+    chip.className = `arf-float-chip ${className}`;
+    const strong = document.createElement("strong");
+    strong.textContent = String(count);
+    chip.append(strong, document.createTextNode(label));
+    return chip;
   }
 
   function setProfilePanelStatus(message, isError = false) {
@@ -2926,6 +3220,11 @@
     currentProfileLoadPromise = (async () => {
       const settings = await sendRuntimeMessage({ type: "OJAF_GET_SETTINGS" });
       currentProfileV2 = settings.profileV2 || null;
+      learningTrackingEnabled = settings.preferences?.learnFromEdits !== false;
+      learningAutoClassify = settings.preferences?.autoClassifyLearning !== false;
+      aiValueMatchingEnabled = settings.preferences?.aiValueMatching === true;
+      const api = settings.apiConfig || {};
+      currentApiUsable = api.mode === "custom" ? Boolean(api.customUrl) : Boolean(api.baseUrl && api.model);
       return currentProfileV2;
     })();
 
@@ -4585,12 +4884,294 @@
   }
 
   function getEntryOccurrenceIndex(entry) {
+    // Position inside the repeat section is authoritative; item titles such as "硕士" / "本科"
+    // (from resume parsing) carry no number.
+    const pathIndex = getEntryItemIndex(entry);
+    if (pathIndex !== null) {
+      return pathIndex + 1;
+    }
     const text = normalizeText([entry?.subsection, entry?.category].filter(Boolean).join(" "), 120);
     const match = text.match(/(?:经历|信息|证书|奖惩|家庭|教育|工作\/实习|实习|项目|社团|学生工作)?\s*(\d+)/);
     if (!match) {
       return 0;
     }
     return Number(match[1]) || 0;
+  }
+
+  function getEntryItemIndex(entry) {
+    const match = /\.items\[(\d+)\]/.exec(String(entry?.itemId || ""));
+    return match ? Number(match[1]) : null;
+  }
+
+  function getEntrySectionKey(entry) {
+    const match = /^profileV2\.sections\.([^.[\]]+)/.exec(String(entry?.itemId || ""));
+    return match ? match[1] : "";
+  }
+
+  // Exact-label pass: a page label identical to a profile field label (directly, via the alias
+  // table, or via a learned synonym row) is the strongest signal we have. It fills fields the
+  // fuzzy scorer rejected and overrides fuzzy matches that picked a different field.
+  function addExactLabelFallbackCandidates(plan) {
+    const entries = Array.isArray(plan?.entries) ? plan.entries : [];
+    const fields = Array.isArray(plan?.scan?.fields) ? plan.scan.fields : [];
+    if (entries.length === 0 || fields.length === 0) {
+      return plan;
+    }
+
+    let candidates = plan.candidates.slice();
+    const byFieldId = new Map(candidates.map((candidate) => [candidate.fieldId, candidate]));
+    let added = 0;
+    let replaced = 0;
+
+    for (const field of fields) {
+      if (!field?.canFill) {
+        continue;
+      }
+      const label = field.inferredLabel || inferFieldLabel(field);
+      const key = normalizeMatchKey(label);
+      if (!key || key.length < 2 || isGenericFieldLabel(label)) {
+        continue;
+      }
+      const aliasHit = LEARNING_LABEL_ALIASES.find(([alias]) => normalizeMatchKey(alias) === key);
+      const canonicalKey = normalizeMatchKey(aliasHit ? aliasHit[1] : label);
+      const keys = new Set([key, canonicalKey]);
+
+      const existing = byFieldId.get(field.fieldId) || null;
+      if (existing && keys.has(normalizeMatchKey(existing.sourceLabel))) {
+        continue; // already an exact match
+      }
+
+      const exactEntries = entries.filter((entry) => entry?.hasValue && keys.has(normalizeMatchKey(entry.label)) && getEntrySectionKey(entry));
+      if (exactEntries.length === 0) {
+        continue;
+      }
+
+      const sectionKeys = [...new Set(exactEntries.map(getEntrySectionKey))];
+      const category = field.inferredCategory || inferMatchSection(field);
+      const preferred = resolveLearningSectionForField({ ...field, inferredLabel: label, inferredCategory: category });
+      const sectionKey = sectionKeys.includes(preferred) ? preferred : sectionKeys.length === 1 ? sectionKeys[0] : "";
+      if (!sectionKey || sectionKey === "family") {
+        continue; // ambiguous (姓名 lives in several sections) or family rows, which need relation logic
+      }
+
+      const matches = exactEntries
+        .filter((entry) => getEntrySectionKey(entry) === sectionKey)
+        .sort((left, right) => (getEntryItemIndex(left) ?? 0) - (getEntryItemIndex(right) ?? 0));
+      let entry = matches[0];
+      if (matches.length > 1) {
+        const siblingIndex = findNearestCandidateItemIndex(field, candidates, sectionKey);
+        entry = matches.find((item) => getEntryItemIndex(item) === siblingIndex) || entry;
+      }
+
+      const score = Math.max(60, Number(existing?.score || 0) + 1);
+      const candidate = createAutofillCandidate({ ...field, inferredLabel: label, inferredCategory: category }, entry, score);
+      if (!candidate.value) {
+        continue;
+      }
+      candidate.reason = existing
+        ? `字段名与本机资料字段一致，替换模糊匹配「${existing.sourceLabel}」`
+        : "字段名与本机资料字段一致";
+      if (existing) {
+        candidates = candidates.filter((item) => item.id !== existing.id);
+        replaced += 1;
+      } else {
+        added += 1;
+      }
+      candidates.push(candidate);
+      byFieldId.set(field.fieldId, candidate);
+    }
+
+    if (added === 0 && replaced === 0) {
+      return plan;
+    }
+    candidates.sort(compareAutofillCandidates);
+    return {
+      ...plan,
+      candidates,
+      exactLabelCount: added + replaced,
+      autoFillIds: new Set(candidates.filter((candidate) => candidate.shouldAutoFill).map((candidate) => candidate.id))
+    };
+  }
+
+  function findNearestCandidateItemIndex(field, candidates, sectionKey) {
+    const element = findFieldElement(field);
+    if (!element) {
+      return null;
+    }
+    let best = null;
+    let bestDepth = -9999;
+    for (const candidate of candidates) {
+      if (getEntrySectionKey({ itemId: candidate.sourceItemId }) !== sectionKey) {
+        continue;
+      }
+      const itemIndex = getEntryItemIndex({ itemId: candidate.sourceItemId });
+      if (itemIndex === null) {
+        continue;
+      }
+      const sibling = findFieldElement(candidate.field);
+      if (!sibling || sibling === element) {
+        continue;
+      }
+      const depth = commonAncestorDepth(element, sibling);
+      if (depth > bestDepth) {
+        bestDepth = depth;
+        best = itemIndex;
+      }
+    }
+    return best;
+  }
+
+  // Highest ancestor of `element` that contains none of `others`: the repeat block the field
+  // belongs to. Null when another field shares its immediate parent (synonyms in one block).
+  function getRepeatBlockRoot(element, others) {
+    let root = element;
+    let current = element;
+    while (current.parentElement && current.parentElement !== document.body && current.parentElement !== document.documentElement) {
+      const parent = current.parentElement;
+      if (others.some((other) => parent.contains(other))) {
+        break;
+      }
+      root = parent;
+      current = parent;
+    }
+    return root === element ? null : root;
+  }
+
+  // Repeat blocks are siblings of the same kind, each holding several controls.
+  function blocksLookLikeRepeatItems(roots) {
+    if (roots.length < 2) {
+      return false;
+    }
+    const first = roots[0];
+    return roots.every((root) => {
+      const controls = Array.from(root.querySelectorAll(CONTROL_SELECTOR)).filter(isVisible);
+      return root.parentElement === first.parentElement && root.tagName === first.tagName && controls.length >= 2;
+    });
+  }
+
+  // For a control inside a repeat block, find the profile entry index used by the block's other
+  // autofilled fields (nearest by DOM distance, so two education blocks do not bleed into each other).
+  function findNearestSiblingItemIndex(element, sectionKey) {
+    if (!element || !learningBaseline) {
+      return null;
+    }
+    let best = null;
+    let bestDepth = -1;
+    for (const entry of learningBaseline.fields.values()) {
+      const path = entry.filled && entry.candidate ? parseProfileItemPath(entry.candidate.sourceItemId) : null;
+      if (!path || path.sectionKey !== sectionKey || path.itemIndex === null) {
+        continue;
+      }
+      const sibling = findFieldElement(entry.field);
+      if (!sibling || sibling === element) {
+        continue;
+      }
+      const depth = commonAncestorDepth(element, sibling);
+      if (depth > bestDepth) {
+        bestDepth = depth;
+        best = path.itemIndex;
+      }
+    }
+    return best;
+  }
+
+  function commonAncestorDepth(left, right) {
+    let depth = 0;
+    for (let node = left; node; node = node.parentElement) {
+      if (node.contains(right)) {
+        return depth;
+      }
+      depth -= 1;
+    }
+    return -9999;
+  }
+
+  // Same-label fields that live in different repeat blocks on the page (教育经历 1 / 教育经历 2)
+  // must draw from successive profile entries, not all from the first one.
+  function alignRepeatSectionCandidates(plan) {
+    const candidates = Array.isArray(plan?.candidates) ? plan.candidates : [];
+    const entries = Array.isArray(plan?.entries) ? plan.entries : [];
+    if (candidates.length < 2 || entries.length === 0) {
+      return plan;
+    }
+
+    const domOrder = new Map((plan?.scan?.fields || []).map((field, index) => [field.fieldId, index]));
+    const groups = new Map();
+    for (const candidate of candidates) {
+      const sectionKey = getEntrySectionKey({ itemId: candidate.sourceItemId });
+      const itemIndex = getEntryItemIndex({ itemId: candidate.sourceItemId });
+      if (!sectionKey || itemIndex === null || candidate.sourceCategory === "家庭信息") {
+        continue;
+      }
+      const key = `${sectionKey}|${normalizeMatchKey(candidate.sourceLabel)}`;
+      if (!groups.has(key)) {
+        groups.set(key, { sectionKey, label: candidate.sourceLabel, items: [] });
+      }
+      groups.get(key).items.push(candidate);
+    }
+
+    const replacements = new Map();
+    let realigned = 0;
+    for (const group of groups.values()) {
+      if (group.items.length < 2) {
+        continue;
+      }
+
+      // Only distinct repeat blocks count; two synonyms inside one block must keep the same entry.
+      const elements = group.items.map((candidate) => findFieldElement(candidate.field));
+      const blocks = [];
+      group.items.forEach((candidate, index) => {
+        const element = elements[index];
+        if (!element) {
+          return;
+        }
+        const root = getRepeatBlockRoot(element, elements.filter((other, otherIndex) => other && otherIndex !== index));
+        if (!root || blocks.some((block) => block.root === root)) {
+          return;
+        }
+        blocks.push({ root, candidate, order: domOrder.get(candidate.fieldId) ?? 0 });
+      });
+      if (blocks.length < 2 || !blocksLookLikeRepeatItems(blocks.map((block) => block.root))) {
+        continue;
+      }
+      blocks.sort((left, right) => left.order - right.order);
+
+      const available = entries
+        .filter((entry) => entry?.hasValue && entry.label === group.label && getEntrySectionKey(entry) === group.sectionKey)
+        .sort((left, right) => getEntryItemIndex(left) - getEntryItemIndex(right));
+      if (available.length < 2) {
+        continue;
+      }
+
+      // Same label in every block: the block that scored best tells us how confident the
+      // label match is, so realigned siblings inherit that score instead of a penalised one.
+      const groupScore = Math.max(...group.items.map((candidate) => Number(candidate.score || 0)));
+      blocks.forEach((block, position) => {
+        const target = available[position];
+        if (!target || target.itemId === block.candidate.sourceItemId) {
+          return;
+        }
+        const original = block.candidate;
+        const next = createAutofillCandidate(original.field, target, Math.max(groupScore, Number(original.score || 0)));
+        next.confidence = Math.max(Number(original.confidence || 0), next.confidence);
+        next.mappingSource = original.mappingSource;
+        next.reason = [original.reason, `按页面第 ${position + 1} 段经历对齐到「${target.subsection || target.label}」`].filter(Boolean).join("；");
+        replacements.set(original.id, next);
+        realigned += 1;
+      });
+    }
+
+    if (realigned === 0) {
+      return plan;
+    }
+
+    const nextCandidates = candidates.map((candidate) => replacements.get(candidate.id) || candidate);
+    return {
+      ...plan,
+      candidates: nextCandidates,
+      realignedCount: realigned,
+      autoFillIds: new Set(nextCandidates.filter((candidate) => candidate.shouldAutoFill).map((candidate) => candidate.id))
+    };
   }
 
   function getOccurrenceMatchBonus(field, entry) {
@@ -5411,7 +5992,7 @@
       setAutofillProgress("整理表单字段", 42, `本地已发现 ${baseScan.fields.length} 个可见字段`);
       const aiStructure = await enhanceScanWithAi(baseScan);
       const scan = aiStructure.scan || baseScan;
-      const localPlan = buildAutofillPlan(scan);
+      const localPlan = addExactLabelFallbackCandidates(buildAutofillPlan(scan));
       let plan = localPlan;
 
       try {
@@ -5421,6 +6002,8 @@
         setAutofillAiFallback("字段理解", error);
         setAutofillProgress("本地兜底匹配", 84, `AI 不可用，正在用本地规则兜底 ${scan.fields.length} 个字段`);
       }
+
+      plan = alignRepeatSectionCandidates(plan);
 
       if (plan.mappingSource === "本地规则" && (autofillAiState.usedPhases || []).includes("表单字段识别")) {
         plan = {
@@ -5485,17 +6068,22 @@
       if (!plan || autoFillIds.size === 0) {
         setProfilePanelStatus("本页没有自动填写项，橙色字段需要手动处理。可以打开资料面板查看和复制资料。", true);
         const skippedCount = await markDeferredPlanCandidates(plan, autoFillIds);
+        const missingCount = await markMissingProfileFields(plan);
         const summary = {
           attempted: 0,
           filled: 0,
           failed: 0,
           skipped: skippedCount || plan?.candidates?.length || 0,
+          missing: missingCount,
           total: plan?.candidates?.length || 0,
-          message: "没有找到可自动填写的字段，橙色标记需要手动处理。",
+          message: missingCount > 0
+            ? "没有找到可自动填写的字段。橙色为待处理，橙色虚线为资料库中没有的字段，都需要手动处理。"
+            : "没有找到可自动填写的字段，橙色标记需要手动处理。",
           aiUsage
         };
         setAutofillSummary(summary);
         updateAutofillDebugResults(summary, []);
+        setupLearningBaseline(plan, []);
         return {
           ok: false,
           reason: "no candidates",
@@ -5508,6 +6096,7 @@
       setAutofillProgress("填写匹配项", 94, `本地准备填写 ${autoFillIds.size} 项`);
       const beforeCount = autoFillIds.size;
       const fillResult = await applyAutofillPlan(plan, autoFillIds, { runId });
+      setupLearningBaseline(plan, fillResult?.results || []);
       if (profilePanelVisible) {
         renderProfilePanel();
       }
@@ -5520,6 +6109,7 @@
         filled: fillResult.filled || 0,
         failed: fillResult.failed || 0,
         skipped: fillResult.skipped || 0,
+        missing: fillResult.missing || 0,
         total: fillResult.total || 0,
         aiUsage,
         aiUsed: aiUsage.used,
@@ -5597,17 +6187,19 @@
     const filledCount = results.filter((result) => result.ok).length;
     const failedCount = results.length - filledCount;
     const skippedCount = await markDeferredPlanCandidates(plan, autoFillSet);
+    const missingCount = await markMissingProfileFields(plan);
     const summary = {
       attempted: results.length,
       filled: filledCount,
       failed: failedCount,
       skipped: skippedCount,
       pending: failedCount + skippedCount,
+      missing: missingCount,
       total: plan?.candidates?.length || results.length,
-      message: `页面已标记：绿色为已填写，橙色为待处理。`,
+      message: buildAutofillSummaryMessage(missingCount),
       aiUsage: getAutofillAiSnapshot()
     };
-    setProfilePanelStatus(`已自动填写 ${filledCount} 项，待处理 ${summary.pending} 项。`);
+    setProfilePanelStatus(`已自动填写 ${filledCount} 项，待处理 ${summary.pending} 项${missingCount > 0 ? `，资料库中没有的字段 ${missingCount} 项` : ""}。`);
     setAutofillSummary(summary);
     updateAutofillDebugResults(summary, results);
     await persistProfilePanelState(getProfilePanelStateSnapshot());
@@ -5617,10 +6209,56 @@
       filled: filledCount,
       failed: failedCount,
       skipped: skippedCount,
+      missing: missingCount,
       total: plan?.candidates?.length || results.length,
       aiUsage: summary.aiUsage,
       results
     };
+  }
+
+  function buildAutofillSummaryMessage(missingCount) {
+    return missingCount > 0
+      ? "页面已标记：绿色为已填写，橙色为待处理，橙色虚线为资料库中没有的字段（填写后可通过“更新资料库”写回）。"
+      : "页面已标记：绿色为已填写，橙色为待处理。";
+  }
+
+  // Fillable, labeled controls that matched nothing in the local profile: the user must fill
+  // them by hand, and once filled they show up as 新增 in the learning panel.
+  function isMissingProfileFieldCandidate(field) {
+    if (!field?.canFill || field.hasCurrentValue) {
+      return false;
+    }
+    if (["file", "hidden", "submit", "button", "image", "reset", "checkbox", "radio", "password", "search"].includes(field.type)) {
+      return false;
+    }
+    const label = field.inferredLabel || inferFieldLabel(field);
+    if (!label || isGenericFieldLabel(label)) {
+      return false;
+    }
+    const text = compactText([label, field.placeholder, field.name, field.id].join(" "));
+    return !/验证码|captcha|搜索|search|密码|password|上传|附件|照片/i.test(text);
+  }
+
+  async function markMissingProfileFields(plan) {
+    const fields = Array.isArray(plan?.scan?.fields) ? plan.scan.fields : [];
+    const matchedIds = new Set((plan?.candidates || []).map((candidate) => candidate.fieldId));
+    let count = 0;
+    for (const field of fields) {
+      if (matchedIds.has(field.fieldId) || !isMissingProfileFieldCandidate(field)) {
+        continue;
+      }
+      const element = findFieldElement(field);
+      if (!element || element.getAttribute(MARK_ATTR)) {
+        continue;
+      }
+      const label = field.inferredLabel || inferFieldLabel(field);
+      markElement(element, "missing", `资料库中没有此字段: ${label}。手动填写后可通过“更新资料库”写回本机资料。`);
+      count += 1;
+      if (count % 12 === 0) {
+        await sleep(0);
+      }
+    }
+    return count;
   }
 
   async function markDeferredPlanCandidates(plan, autoFillIds) {
@@ -5650,10 +6288,13 @@
     return count;
   }
 
+  let currentFillCandidate = null;
+
   async function fillElementSmart(element, value, field, candidate) {
     if (!element) {
       return { ok: false, reason: "field not found" };
     }
+    currentFillCandidate = candidate || null;
 
     const type = getControlType(element);
     if (element.disabled || element.getAttribute("aria-disabled") === "true") {
@@ -5700,7 +6341,14 @@
 
     if (element instanceof HTMLSelectElement) {
       const matched = setSelectValue(element, value);
-      return { ok: true, warning: matched ? "" : "下拉选项需要手动确认，已尝试按原值填写" };
+      if (matched) {
+        return { ok: true };
+      }
+      const picked = await aiPickOption(field, candidate, value, Array.from(element.options).map((option) => option.textContent));
+      if (picked && setSelectValue(element, picked.option)) {
+        return { ok: true, warning: `AI 选项匹配：${picked.option}`, aiMatched: true };
+      }
+      return { ok: true, warning: "下拉选项需要手动确认，已尝试按原值填写" };
     }
 
     if (element.isContentEditable) {
@@ -5800,12 +6448,24 @@
     }
 
     if (!matched) {
-      return { ok: false, reason: "no matching radio option" };
+      return aiPickRadio(group, value, field, candidate);
     }
 
     matched.click();
     matched.dispatchEvent(new Event("change", { bubbles: true }));
     return { ok: true };
+  }
+
+  async function aiPickRadio(group, value, field, candidate) {
+    const labels = group.map((radio) => normalizeText(getChoiceLabelText(radio), 120));
+    const picked = await aiPickOption(field, candidate, value, labels);
+    const index = picked ? labels.indexOf(picked.option) : -1;
+    if (index < 0) {
+      return { ok: false, reason: "no matching radio option" };
+    }
+    group[index].click();
+    group[index].dispatchEvent(new Event("change", { bubbles: true }));
+    return { ok: true, warning: `AI 选项匹配：${picked.option}`, aiMatched: true };
   }
 
   function getChoiceLabelText(element) {
@@ -5933,6 +6593,20 @@
         clickActionElement(retryMatched);
         await sleep(120);
         return { ok: true };
+      }
+      // the typed text filtered the list; restore the full option list for the AI fallback
+      setNativeValue(searchInput, "");
+      await sleep(120);
+    }
+
+    const allOptions = findVisibleChoiceOptions(container).filter((option) => isVisible(option));
+    const picked = await aiPickOption(field, currentFillCandidate, value, allOptions.map((option) => getElementText(option)));
+    if (picked) {
+      const chosen = allOptions.find((option) => normalizeText(getElementText(option), 120) === picked.option);
+      if (chosen) {
+        clickActionElement(chosen);
+        await sleep(120);
+        return { ok: true, warning: `AI 选项匹配：${picked.option}`, aiMatched: true };
       }
     }
 
@@ -6342,6 +7016,1212 @@
   }
 
   void restoreProfilePanelState();
+  void restoreLearningRecords();
+
+  // ---------------------------------------------------------------------------
+  // Learn from page edits: after autofill, watch what the user changes or adds on
+  // the form and offer to write those values back into the local profile.
+  // ---------------------------------------------------------------------------
+
+  const LEARNING_CATEGORY_TO_SECTION = {
+    "社团工作": "student",
+    "学生工作": "student",
+    "专业资格": "certificates",
+    "证书技能": "certificates",
+    "语言能力": "language",
+    "家庭信息": "family",
+    "项目经历": "project",
+    "论文著作": "papers",
+    "专利成果": "patent",
+    "计算机技能": "computer"
+  };
+
+  const LEARNING_LABEL_ALIASES = [
+    ["手机号码", "电话"],
+    ["手机号", "电话"],
+    ["手机", "电话"],
+    ["联系电话", "电话"],
+    ["电子邮箱", "邮箱"],
+    ["邮件", "邮箱"],
+    ["Email", "邮箱"],
+    ["出生年月", "出生日期"],
+    ["身份证号", "证件号码"],
+    ["身份证号码", "证件号码"],
+    ["证件号", "证件号码"],
+    ["毕业院校", "学校"],
+    ["学校名称", "学校"],
+    ["院校", "学校"],
+    ["专业名称", "专业"],
+    ["所学专业", "专业"],
+    ["学历层次", "学历"],
+    ["学位名称", "学位"],
+    ["入学时间", "开始时间"],
+    ["毕业时间", "结束时间"],
+    ["入职时间", "开始时间"],
+    ["离职时间", "结束时间"],
+    ["单位名称", "公司"],
+    ["公司名称", "公司"],
+    ["工作单位", "公司"],
+    ["实习单位", "公司"],
+    ["职位名称", "职位"],
+    ["岗位", "职位"],
+    ["岗位名称", "职位"],
+    ["职务", "职位"],
+    ["工作描述", "工作内容"],
+    ["工作职责", "工作内容"],
+    ["项目描述", "项目内容"],
+    ["项目职责", "本人职责"],
+    ["奖项名称", "奖惩名称"],
+    ["获奖时间", "奖惩时间"],
+    ["获奖名称", "奖惩名称"],
+    ["证书名称", "证书名称（技能名称）"],
+    ["技能名称", "证书名称（技能名称）"],
+    ["语种", "外语种类"],
+    ["家庭住址", "现居住详细地址"],
+    ["现住址", "现居住详细地址"],
+    ["居住地址", "现居住详细地址"],
+    ["户口所在地", "户籍"],
+    ["籍贯", "籍贯"],
+    ["自我介绍", "自我描述"]
+  ];
+
+  function getSchemaSection(sectionKey) {
+    return PROFILE_SCHEMA.find((section) => section.key === sectionKey) || null;
+  }
+
+  function resolveLearningSectionKey(category) {
+    const text = normalizeText(category, 60);
+    if (!text) {
+      return "";
+    }
+    const direct = PROFILE_SCHEMA.find((section) => normalizeProfileCategory(section.title) === text);
+    if (direct) {
+      return direct.key;
+    }
+    if (LEARNING_CATEGORY_TO_SECTION[text]) {
+      return LEARNING_CATEGORY_TO_SECTION[text];
+    }
+    const byTitle = PROFILE_SCHEMA.find((section) => section.title === text);
+    return byTitle ? byTitle.key : "";
+  }
+
+  function matchSchemaLabel(section, fieldLabel) {
+    if (!section || !Array.isArray(section.fields)) {
+      return "";
+    }
+    const key = normalizeMatchKey(fieldLabel);
+    if (!key) {
+      return "";
+    }
+
+    const exact = section.fields.find((label) => normalizeMatchKey(label) === key);
+    if (exact) {
+      return exact;
+    }
+
+    for (const [alias, target] of LEARNING_LABEL_ALIASES) {
+      if (normalizeMatchKey(alias) === key && section.fields.includes(target)) {
+        return target;
+      }
+    }
+
+    const contained = section.fields
+      .filter((label) => {
+        const labelKey = normalizeMatchKey(label);
+        return labelKey.length >= 2 && key.length >= 2 && (key.includes(labelKey) || labelKey.includes(key));
+      })
+      .sort((left, right) => Math.abs(normalizeMatchKey(left).length - key.length) - Math.abs(normalizeMatchKey(right).length - key.length));
+    return contained[0] || "";
+  }
+
+  function parseProfileItemPath(path) {
+    const match = /^profileV2\.sections\.([^.[\]]+)(?:\.items\[(\d+)\])?\.(values|custom)\[(\d+)\]/.exec(String(path || ""));
+    if (!match) {
+      return null;
+    }
+    return {
+      sectionKey: match[1],
+      itemIndex: match[2] == null ? null : Number(match[2]),
+      kind: match[3],
+      index: Number(match[4])
+    };
+  }
+
+  function getProfileSectionByKey(sectionKey) {
+    if (!currentProfileV2 || !sectionKey) {
+      return null;
+    }
+    return (
+      currentProfileV2.sections?.[sectionKey] ||
+      (Array.isArray(currentProfileV2.customSections) ? currentProfileV2.customSections.find((section) => section.key === sectionKey) : null) ||
+      null
+    );
+  }
+
+  function getProfileSectionItems(sectionKey) {
+    const section = getProfileSectionByKey(sectionKey);
+    return Array.isArray(section?.items) ? section.items : [];
+  }
+
+  function describeProfileItem(sectionKey, index) {
+    const schemaSection = getSchemaSection(sectionKey);
+    const items = getProfileSectionItems(sectionKey);
+    const item = items[index];
+    const fallback = `${schemaSection?.itemLabel || schemaSection?.title || "条目"} ${index + 1}`;
+    if (!item) {
+      return fallback;
+    }
+    const title = normalizeText(item.title || "", 60);
+    const hint = Object.values(item.values || {}).find((value) => normalizeText(value, 40));
+    return title || (hint ? `${fallback}（${normalizeText(hint, 24)}）` : fallback);
+  }
+
+  function hashLearningKey(text) {
+    let hash = 5381;
+    const value = String(text || "");
+    for (let index = 0; index < value.length; index += 1) {
+      hash = ((hash << 5) + hash + value.charCodeAt(index)) | 0;
+    }
+    return (hash >>> 0).toString(36);
+  }
+
+  const LEARNING_PLACEHOLDER_VALUE = /^(请选择|请先选择|请输入|请填写|选择|--|—|无|请选择日期|请选择时间)$/;
+  const LEARNING_WIDGET_VALUE_SELECTOR = [
+    ".ant-select-selection-item",
+    ".ant-select-selection-item-content",
+    ".ant-cascader-picker-label",
+    ".el-select__selected-item",
+    ".el-select__tags-text",
+    ".el-input__inner",
+    ".rc-select-selection-item",
+    "[class*='selection-item']",
+    "[class*='selected-value']",
+    "[class*='single-value']",
+    "[class*='selected-text']",
+    "[class*='display-value']"
+  ].join(",");
+
+  function getLearningControlValue(element) {
+    if (element instanceof HTMLSelectElement) {
+      const option = element.selectedOptions?.[0];
+      const text = normalizeText(option?.textContent || "", 260);
+      return !text || LEARNING_PLACEHOLDER_VALUE.test(text) ? "" : text;
+    }
+
+    const native = getControlCurrentValue(element);
+    if (native && !LEARNING_PLACEHOLDER_VALUE.test(native)) {
+      return native;
+    }
+
+    // Custom select / picker widgets keep the chosen text in a sibling node, not in the input.
+    const type = getControlType(element);
+    const isWidgetInput = type === "combobox" || element.readOnly || element.getAttribute("aria-readonly") === "true" || element.getAttribute("aria-haspopup");
+    if (!isWidgetInput) {
+      return native;
+    }
+    // findChoiceFieldContainer may return the control itself (role=combobox); start from the parent.
+    const container = element.parentElement ? findChoiceFieldContainer(element.parentElement) : null;
+    if (!container || container === element || container.closest(`#${PANEL_ID},#${FLOAT_ID},#${LEARNING_PANEL_ID}`)) {
+      return native;
+    }
+    for (const node of container.querySelectorAll(LEARNING_WIDGET_VALUE_SELECTOR)) {
+      if (node === element || node.contains(element)) {
+        continue;
+      }
+      const text = normalizeText(node instanceof HTMLInputElement ? node.value : node.getAttribute("title") || node.textContent, 260);
+      if (text && !LEARNING_PLACEHOLDER_VALUE.test(text) && text !== normalizeText(element.getAttribute("placeholder") || "", 260)) {
+        return text;
+      }
+    }
+    return native;
+  }
+
+  function setupLearningBaseline(plan, fillResults = []) {
+    const fields = new Map();
+    const resultById = new Map((Array.isArray(fillResults) ? fillResults : []).map((result) => [result.id, result]));
+    const candidateByFieldId = new Map((plan?.candidates || []).map((candidate) => [candidate.fieldId, candidate]));
+
+    for (const field of plan?.scan?.fields || []) {
+      if (!field?.canFill) {
+        continue;
+      }
+      const candidate = candidateByFieldId.get(field.fieldId) || null;
+      const filled = Boolean(candidate && resultById.get(candidate.id)?.ok);
+      const element = findFieldElement(field);
+      const baselineValue = element ? getLearningControlValue(element) : filled ? candidate.value : field.currentValue || "";
+      fields.set(field.fieldId, {
+        field: {
+          ...field,
+          inferredLabel: candidate?.fieldLabel || field.inferredLabel || inferFieldLabel(field),
+          inferredCategory: candidate?.fieldCategory || field.inferredCategory || inferMatchSection(field)
+        },
+        baselineValue,
+        candidate,
+        filled,
+        ignoredValue: ""
+      });
+    }
+
+    learningBaseline = {
+      pageKey: getPageKey(),
+      createdAt: new Date().toISOString(),
+      fields
+    };
+    attachLearningListeners();
+  }
+
+  function attachLearningListeners() {
+    if (learningListenersAttached) {
+      return;
+    }
+    learningListenersAttached = true;
+    document.addEventListener("change", handleLearningControlEvent, true);
+    document.addEventListener("input", handleLearningControlEvent, true);
+    document.addEventListener("focusout", handleLearningControlEvent, true);
+    document.addEventListener("click", scheduleLearningFullDiff, true);
+    document.addEventListener("keyup", scheduleLearningFullDiff, true);
+  }
+
+  let learningFullDiffTimer = null;
+
+  function scheduleLearningFullDiff(event) {
+    if (!learningTrackingEnabled || !learningBaseline) {
+      return;
+    }
+    const target = event?.target;
+    if (target instanceof Element && target.closest(`#${PANEL_ID},#${FLOAT_ID},#${LEARNING_PANEL_ID}`)) {
+      return;
+    }
+    if (learningFullDiffTimer) {
+      clearTimeout(learningFullDiffTimer);
+    }
+    learningFullDiffTimer = setTimeout(() => {
+      learningFullDiffTimer = null;
+      const before = JSON.stringify(learningRecords.map((record) => [record.id, record.newValue]));
+      scanLearningDiffNow();
+      const after = JSON.stringify(learningRecords.map((record) => [record.id, record.newValue]));
+      if (before !== after) {
+        commitLearningRecords();
+      }
+    }, 900);
+  }
+
+  function handleLearningControlEvent(event) {
+    if (!learningTrackingEnabled || !learningBaseline) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest(`#${PANEL_ID},#${FLOAT_ID},#${LEARNING_PANEL_ID}`)) {
+      return;
+    }
+    const control = target.matches(CONTROL_SELECTOR) ? target : target.closest(CONTROL_SELECTOR);
+    if (!control) {
+      return;
+    }
+    scheduleLearningDiff(control);
+  }
+
+  function scheduleLearningDiff(element) {
+    const existing = learningDiffTimers.get(element);
+    if (existing) {
+      clearTimeout(existing);
+    }
+    learningDiffTimers.set(
+      element,
+      setTimeout(() => {
+        learningDiffTimers.delete(element);
+        evaluateLearningControl(element);
+      }, LEARNING_DIFF_DEBOUNCE_MS)
+    );
+  }
+
+  function getLearningEntryForElement(element) {
+    if (!learningBaseline) {
+      return null;
+    }
+    const fieldId = element.getAttribute(FIELD_ATTR);
+    let entry = fieldId ? learningBaseline.fields.get(fieldId) : null;
+    if (entry) {
+      return entry;
+    }
+
+    // Control appeared after the scan (dynamic form section); treat its first value as new.
+    const meta = buildFieldMeta(element);
+    if (!meta.canFill) {
+      return null;
+    }
+    entry = {
+      field: { ...meta, inferredLabel: inferFieldLabel(meta), inferredCategory: inferMatchSection(meta) },
+      baselineValue: "",
+      candidate: null,
+      filled: false,
+      ignoredValue: "",
+      dynamic: true
+    };
+    learningBaseline.fields.set(meta.fieldId, entry);
+    return entry;
+  }
+
+  function evaluateLearningControl(element) {
+    const entry = getLearningEntryForElement(element);
+    if (!entry) {
+      return;
+    }
+    const changedValue = detectLearningChange(entry, element);
+    const record = changedValue === null ? null : buildLearningRecord(entry, element, changedValue);
+    if (!record) {
+      removeLearningRecord(buildLearningRecordId(entry.field), { silent: true });
+      commitLearningRecords();
+      return;
+    }
+    upsertLearningRecord(record);
+    commitLearningRecords();
+  }
+
+  function detectLearningChange(entry, element) {
+    const type = getControlType(element);
+    if (["checkbox", "radio", "file", "hidden", "submit", "button", "password"].includes(type)) {
+      return null;
+    }
+    const currentValue = getLearningControlValue(element);
+    if (!hasMeaningfulControlValue(element, entry.field.inferredLabel, currentValue)) {
+      return null;
+    }
+    const reference = entry.filled && entry.candidate ? entry.candidate.value : entry.baselineValue;
+    if (normalizeText(currentValue) === normalizeText(reference) || normalizeText(currentValue) === normalizeText(entry.baselineValue)) {
+      return null;
+    }
+    if (entry.ignoredValue && normalizeText(currentValue) === normalizeText(entry.ignoredValue)) {
+      return null;
+    }
+    if (reference && valuesLookEquivalent(currentValue, reference)) {
+      return null;
+    }
+    return currentValue;
+  }
+
+  function buildLearningRecordId(field) {
+    return `learn_${hashLearningKey(`${getPageKey()}|${field.cssPath || field.fieldId}`)}`;
+  }
+
+  function buildLearningRecord(entry, element, newValue) {
+    const field = entry.field;
+    const base = {
+      id: buildLearningRecordId(field),
+      pageKey: getPageKey(),
+      pageTitle: normalizeText(document.title, 120),
+      hostname: location.hostname,
+      fieldId: field.fieldId,
+      fieldLabel: field.inferredLabel || field.label || field.placeholder || field.name || "未命名字段",
+      fieldCategory: field.inferredCategory || "",
+      newValue: String(newValue),
+      updatedAt: new Date().toISOString()
+    };
+
+    const path = entry.filled && entry.candidate ? parseProfileItemPath(entry.candidate.sourceItemId) : null;
+    if (path) {
+      const schemaSection = getSchemaSection(path.sectionKey);
+      const section = getProfileSectionByKey(path.sectionKey);
+      const sourceLabel = entry.candidate.sourceLabel || "";
+      const pageLabelMatch = matchSchemaLabel(schemaSection, field.inferredLabel);
+      const isRepeat = path.itemIndex !== null;
+
+      const alias = resolveLearningAliasTarget(field, newValue, { target: { sectionKey: path.sectionKey, itemIndex: path.itemIndex } });
+      if (alias) {
+        if (normalizeMatchKey(alias.aliasOf) === normalizeMatchKey(sourceLabel)) {
+          return null; // same field, another entry: the value exists already; nothing to learn
+        }
+        return { ...base, oldValue: "", ...alias };
+      }
+
+      // The page label clearly names a different field than the one autofill used: the
+      // original mapping was probably wrong, so add under the page's own label instead of
+      // overwriting the profile value that was mis-filled here.
+      if (pageLabelMatch && normalizeMatchKey(pageLabelMatch) !== normalizeMatchKey(sourceLabel)) {
+        return {
+          ...base,
+          action: "add",
+          oldValue: "",
+          selected: true,
+          target: {
+            sectionKey: path.sectionKey,
+            sectionTitle: schemaSection?.title || section?.title || path.sectionKey,
+            sectionKind: isRepeat ? "repeat" : "simple",
+            kind: "values",
+            label: pageLabelMatch,
+            itemIndex: path.itemIndex,
+            itemLabel: schemaSection?.itemLabel || "",
+            itemTitle: isRepeat ? describeProfileItem(path.sectionKey, path.itemIndex) : ""
+          }
+        };
+      }
+
+      return {
+        ...base,
+        action: "update",
+        oldValue: String(entry.candidate.value || ""),
+        selected: true,
+        target: {
+          sectionKey: path.sectionKey,
+          sectionTitle: schemaSection?.title || section?.title || path.sectionKey,
+          sectionKind: isRepeat ? "repeat" : "simple",
+          kind: path.kind,
+          label: sourceLabel,
+          itemIndex: path.itemIndex,
+          itemLabel: schemaSection?.itemLabel || "",
+          itemTitle: isRepeat ? describeProfileItem(path.sectionKey, path.itemIndex) : ""
+        }
+      };
+    }
+
+    const sectionKey = resolveLearningSectionForField(field);
+    const addTarget = resolveLearningAddTarget(sectionKey, field.inferredLabel, element);
+    if (addTarget.action === "add") {
+      return { ...base, oldValue: "", ...addTarget };
+    }
+    return { ...base, oldValue: "", ...(resolveLearningAliasTarget(field, newValue, addTarget) || addTarget) };
+  }
+
+  const LEARNING_GENERIC_VALUE = /^(是|否|有|无|男|女|其他|无|none|n\/a|yes|no)$/i;
+
+  // Returns an alias target when `value` equals a value already stored in the profile: the page
+  // simply calls that field by another name (毕业院校 vs 学校, 全日制本科 vs 全日制).
+  function resolveLearningAliasTarget(field, value, fallback) {
+    const normalized = normalizeComparableValue(value);
+    if (!normalized || normalized.length < 2 || LEARNING_GENERIC_VALUE.test(normalized)) {
+      return null;
+    }
+    const preferredSection = fallback?.target?.sectionKey || "";
+    const preferredItem = Number.isInteger(fallback?.target?.itemIndex) ? fallback.target.itemIndex : null;
+    const matches = getCurrentProfileEntries()
+      .filter((entry) => entry?.hasValue && normalizeComparableValue(entry.value) === normalized)
+      .map((entry) => ({ entry, sectionKey: getEntrySectionKey(entry), itemIndex: getEntryItemIndex(entry) }))
+      .filter((match) => match.sectionKey);
+    if (matches.length === 0) {
+      return null;
+    }
+    matches.sort((left, right) => {
+      const score = (match) => (match.sectionKey === preferredSection ? 2 : 0) + (match.itemIndex === preferredItem ? 1 : 0);
+      return score(right) - score(left);
+    });
+    const best = matches[0];
+    if (preferredSection && best.sectionKey !== preferredSection && matches.some((match) => match.sectionKey !== best.sectionKey)) {
+      return null; // same value in several sections and none is the expected one: too ambiguous
+    }
+    const schemaSection = getSchemaSection(best.sectionKey);
+    const isRepeat = schemaSection ? schemaSection.kind === "repeat" : best.itemIndex !== null;
+    return {
+      action: "alias",
+      selected: true,
+      aliasOf: best.entry.label,
+      target: {
+        sectionKey: best.sectionKey,
+        sectionTitle: schemaSection?.title || getProfileSectionByKey(best.sectionKey)?.title || best.sectionKey,
+        sectionKind: isRepeat ? "repeat" : "simple",
+        kind: "custom",
+        label: normalizeText(field.inferredLabel, 80),
+        itemIndex: isRepeat ? best.itemIndex : null,
+        itemLabel: schemaSection?.itemLabel || "",
+        itemTitle: isRepeat && best.itemIndex !== null ? describeProfileItem(best.sectionKey, best.itemIndex) : ""
+      }
+    };
+  }
+
+  function resolveLearningSectionForField(field) {
+    // Prefer the section heading the control actually sits under; fall back to the inferred
+    // category (which can be dominated by page-wide text on small forms).
+    const headingText = normalizeText(String(field.section || "").split("|")[0], 80);
+    const headingCategory = headingText ? normalizeProfileCategory(headingText) : "";
+    const keys = [];
+    for (const category of [headingCategory, field.inferredCategory]) {
+      const key = resolveLearningSectionKey(category);
+      if (key && !keys.includes(key)) {
+        keys.push(key);
+      }
+    }
+    const withLabel = keys.find((key) => matchSchemaLabel(getSchemaSection(key), field.inferredLabel));
+    return withLabel || keys[0] || "";
+  }
+
+  function resolveLearningAddTarget(sectionKey, fieldLabel, element) {
+    const schemaSection = getSchemaSection(sectionKey);
+    if (!schemaSection) {
+      return {
+        action: "unresolved",
+        selected: false,
+        target: { sectionKey: "", sectionTitle: "", sectionKind: "simple", kind: "values", label: normalizeText(fieldLabel, 80), itemIndex: null, itemLabel: "", itemTitle: "" }
+      };
+    }
+
+    const label = matchSchemaLabel(schemaSection, fieldLabel);
+    const isRepeat = schemaSection.kind === "repeat";
+    const itemIndex = isRepeat ? resolveLearningItemIndex(element, sectionKey) : null;
+    const ready = !isRepeat || Number.isInteger(itemIndex);
+    return {
+      action: label ? "add" : "custom",
+      selected: Boolean(label) && ready,
+      target: {
+        sectionKey,
+        sectionTitle: schemaSection.title,
+        sectionKind: isRepeat ? "repeat" : "simple",
+        kind: label ? "values" : "custom",
+        label: label || normalizeText(fieldLabel, 80),
+        itemIndex,
+        itemLabel: schemaSection.itemLabel || "",
+        itemTitle: Number.isInteger(itemIndex) && itemIndex >= 0 ? describeProfileItem(sectionKey, itemIndex) : ""
+      }
+    };
+  }
+
+  function resolveLearningItemIndex(element, sectionKey) {
+    const siblingIndex = findNearestSiblingItemIndex(element, sectionKey);
+    if (siblingIndex !== null) {
+      return siblingIndex;
+    }
+
+    const items = getProfileSectionItems(sectionKey);
+    if (items.length === 0) {
+      return -1;
+    }
+    if (items.length === 1) {
+      return 0;
+    }
+    return null;
+  }
+
+  function isLearningRecordReady(record) {
+    const target = record?.target || {};
+    return Boolean(
+      target.sectionKey &&
+        target.label &&
+        normalizeText(record.newValue) &&
+        (target.sectionKind !== "repeat" || Number.isInteger(target.itemIndex))
+    );
+  }
+
+  function upsertLearningRecord(record) {
+    const index = learningRecords.findIndex((item) => item.id === record.id);
+    if (index >= 0) {
+      const previous = learningRecords[index];
+      // Keep the user's manual target choice when only the value changed.
+      learningRecords[index] = previous.userAdjusted ? { ...previous, newValue: record.newValue, updatedAt: record.updatedAt } : record;
+    } else {
+      learningRecords.push(record);
+    }
+  }
+
+  function removeLearningRecord(id, options = {}) {
+    const before = learningRecords.length;
+    learningRecords = learningRecords.filter((record) => record.id !== id);
+    learningOtherRecords = learningOtherRecords.filter((record) => record.id !== id);
+    if (!options.silent && before !== learningRecords.length) {
+      commitLearningRecords();
+    }
+  }
+
+  function commitLearningRecords() {
+    renderFloatingStatus();
+    if (learningPanel && !learningPanel.hidden) {
+      renderLearningPanel();
+    }
+    scheduleLearningSync();
+  }
+
+  function scheduleLearningSync() {
+    if (learningSyncTimer) {
+      clearTimeout(learningSyncTimer);
+    }
+    learningSyncTimer = setTimeout(() => {
+      learningSyncTimer = null;
+      void sendRuntimeMessage({
+        type: "OJAF_SAVE_LEARNING_RECORDS",
+        payload: { pageKey: getPageKey(), records: learningRecords }
+      }).catch(() => {});
+    }, LEARNING_SYNC_DEBOUNCE_MS);
+  }
+
+  async function restoreLearningRecords() {
+    try {
+      const state = await sendRuntimeMessage({ type: "OJAF_GET_LEARNING_STATE" });
+      const pageKey = getPageKey();
+      const records = Array.isArray(state?.records) ? state.records : [];
+      learningRecords = records.filter((record) => record.pageKey === pageKey);
+      learningOtherRecords = records.filter((record) => record.pageKey !== pageKey);
+      if (learningRecords.length > 0) {
+        renderFloatingStatus();
+      }
+    } catch {
+      // background not reachable yet; records stay empty
+    }
+  }
+
+  function scanLearningDiffNow() {
+    if (!learningBaseline) {
+      return;
+    }
+    for (const entry of learningBaseline.fields.values()) {
+      if (entry.dynamic) {
+        continue;
+      }
+      const element = findFieldElement(entry.field);
+      if (!element) {
+        continue;
+      }
+      const changedValue = detectLearningChange(entry, element);
+      const record = changedValue === null ? null : buildLearningRecord(entry, element, changedValue);
+      if (!record) {
+        learningRecords = learningRecords.filter((item) => item.id !== buildLearningRecordId(entry.field));
+      } else {
+        upsertLearningRecord(record);
+      }
+    }
+  }
+
+  async function openLearningPanel() {
+    injectStyle();
+    const panel = ensureLearningPanel();
+    panel.hidden = false;
+    setProfilePanelVisible(false);
+    setLearningPanelStatus("正在对比页面修改...");
+    if (learningBaseline) {
+      scanLearningDiffNow();
+    }
+    try {
+      const state = await sendRuntimeMessage({ type: "OJAF_GET_LEARNING_STATE" });
+      const pageKey = getPageKey();
+      const records = Array.isArray(state?.records) ? state.records : [];
+      learningOtherRecords = records.filter((record) => record.pageKey !== pageKey);
+      if (!learningBaseline) {
+        learningRecords = records.filter((record) => record.pageKey === pageKey);
+      }
+    } catch {
+      // keep in-memory records
+    }
+    if (!currentProfileV2) {
+      await refreshCurrentProfile();
+    }
+    renderLearningPanel();
+    scheduleLearningSync();
+    setLearningPanelStatus(
+      learningBaseline
+        ? ""
+        : learningRecords.length > 0
+          ? "显示的是本页之前暂存的修改；重新点击“开始填写”后会继续实时记录。"
+          : "本页还没有执行过“开始填写”，先填写一次才能对比修改。"
+    );
+    renderFloatingStatus();
+    if (learningAutoClassify && currentApiUsable) {
+      void aiClassifyLearningRecords({ auto: true });
+    }
+    return { count: learningRecords.length + learningOtherRecords.length };
+  }
+
+  function closeLearningPanel() {
+    if (learningPanel) {
+      learningPanel.hidden = true;
+    }
+  }
+
+  function ensureLearningPanel() {
+    if (learningPanel && document.documentElement.contains(learningPanel)) {
+      return learningPanel;
+    }
+
+    const panel = document.createElement("section");
+    panel.id = LEARNING_PANEL_ID;
+    panel.hidden = true;
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "更新资料库");
+
+    const head = document.createElement("div");
+    head.className = "arf-learn-head";
+    const headText = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "arf-learn-title";
+    title.textContent = "更新资料库";
+    const sub = document.createElement("div");
+    sub.className = "arf-learn-sub";
+    sub.dataset.role = "learn-sub";
+    headText.append(title, sub);
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "arf-learn-close";
+    close.title = "关闭";
+    close.textContent = "×";
+    close.addEventListener("click", closeLearningPanel);
+    head.append(headText, close);
+
+    const list = document.createElement("div");
+    list.className = "arf-learn-list";
+    list.dataset.role = "learn-list";
+
+    const foot = document.createElement("div");
+    foot.className = "arf-learn-foot";
+    const privacy = document.createElement("div");
+    privacy.className = "arf-learn-privacy";
+    privacy.textContent = "写入只发生在本机资料库；AI 归类只发送字段名称，不发送你填写的值。";
+    const status = document.createElement("div");
+    status.className = "arf-learn-status";
+    status.dataset.role = "learn-status";
+    const actions = document.createElement("div");
+    actions.className = "arf-learn-actions";
+    const aiButton = document.createElement("button");
+    aiButton.type = "button";
+    aiButton.className = "secondary";
+    aiButton.dataset.role = "learn-ai";
+    aiButton.textContent = "AI 归类未匹配项";
+    aiButton.addEventListener("click", () => {
+      void aiClassifyLearningRecords();
+    });
+    const applyButton = document.createElement("button");
+    applyButton.type = "button";
+    applyButton.dataset.role = "learn-apply";
+    applyButton.textContent = "写入资料库";
+    applyButton.addEventListener("click", () => {
+      void applySelectedLearningRecords();
+    });
+    const clearButton = document.createElement("button");
+    clearButton.type = "button";
+    clearButton.className = "ghost";
+    clearButton.dataset.role = "learn-clear";
+    clearButton.textContent = "全部忽略";
+    clearButton.addEventListener("click", () => {
+      void discardAllLearningRecords();
+    });
+    actions.append(aiButton, applyButton, clearButton);
+    foot.append(privacy, status, actions);
+
+    panel.append(head, list, foot);
+    document.documentElement.appendChild(panel);
+    learningPanel = panel;
+    return panel;
+  }
+
+  function setLearningPanelStatus(message, isError = false) {
+    const status = learningPanel?.querySelector('[data-role="learn-status"]');
+    if (!status) {
+      return;
+    }
+    status.textContent = message || "";
+    status.classList.toggle("is-error", Boolean(isError));
+  }
+
+  function getAllLearningRecords() {
+    return [...learningRecords, ...learningOtherRecords];
+  }
+
+  function findLearningRecord(id) {
+    return learningRecords.find((record) => record.id === id) || learningOtherRecords.find((record) => record.id === id) || null;
+  }
+
+  function renderLearningPanel() {
+    const panel = ensureLearningPanel();
+    const list = panel.querySelector('[data-role="learn-list"]');
+    const sub = panel.querySelector('[data-role="learn-sub"]');
+    const aiButton = panel.querySelector('[data-role="learn-ai"]');
+    const applyButton = panel.querySelector('[data-role="learn-apply"]');
+    const clearButton = panel.querySelector('[data-role="learn-clear"]');
+    if (!list) {
+      return;
+    }
+
+    list.textContent = "";
+    const all = getAllLearningRecords();
+    const selectedReady = all.filter((record) => record.selected && isLearningRecordReady(record)).length;
+    const needsAi = all.filter((record) => record.action === "unresolved" || record.action === "custom").length;
+
+    if (sub) {
+      sub.textContent = all.length > 0
+        ? `本页 ${learningRecords.length} 处，其他页面暂存 ${learningOtherRecords.length} 处。勾选后写入本机资料库，不勾选的会继续保留在这里。`
+        : "填写完成后，你在页面上修改或补填的内容会出现在这里。";
+    }
+
+    if (all.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "arf-learn-empty";
+      empty.textContent = "还没有记录到修改。填写完成后直接在网页上改动字段，这里会自动出现建议。";
+      list.append(empty);
+    } else {
+      if (learningRecords.length > 0) {
+        list.append(createLearningGroupLabel("本页修改"));
+        learningRecords.forEach((record) => list.append(renderLearningRecord(record, false)));
+      }
+      if (learningOtherRecords.length > 0) {
+        list.append(createLearningGroupLabel("其他页面暂存"));
+        learningOtherRecords.forEach((record) => list.append(renderLearningRecord(record, true)));
+      }
+    }
+
+    if (aiButton) {
+      aiButton.hidden = needsAi === 0;
+      aiButton.textContent = `AI 归类未匹配项（${needsAi}）`;
+      aiButton.disabled = learningPanelBusy;
+    }
+    if (applyButton) {
+      applyButton.textContent = selectedReady > 0 ? `写入资料库（${selectedReady}）` : "写入资料库";
+      applyButton.disabled = learningPanelBusy || selectedReady === 0;
+    }
+    if (clearButton) {
+      clearButton.disabled = learningPanelBusy || all.length === 0;
+    }
+  }
+
+  function createLearningGroupLabel(text) {
+    const label = document.createElement("div");
+    label.className = "arf-learn-group";
+    label.textContent = text;
+    return label;
+  }
+
+  function renderLearningRecord(record, isOtherPage) {
+    const item = document.createElement("div");
+    item.className = "arf-learn-item";
+    item.dataset.recordId = record.id;
+    const ready = isLearningRecordReady(record);
+    if (!ready) {
+      item.classList.add("is-unready");
+    }
+
+    const checkWrap = document.createElement("label");
+    checkWrap.className = "arf-learn-check";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = Boolean(record.selected && ready);
+    checkbox.disabled = !ready;
+    checkbox.title = ready ? "写入时包含这一项" : "先选择归属后才能写入";
+    checkbox.addEventListener("change", () => {
+      record.selected = checkbox.checked;
+      record.userAdjusted = true;
+      renderLearningPanel();
+      scheduleLearningSync();
+    });
+    checkWrap.append(checkbox);
+
+    const body = document.createElement("div");
+    body.className = "arf-learn-body";
+
+    const line = document.createElement("div");
+    line.className = "arf-learn-line";
+    const badge = document.createElement("span");
+    badge.className = `arf-learn-badge is-${record.action}`;
+    badge.textContent = { update: "更新", add: "新增", alias: "同义字段", custom: "自定义字段", unresolved: "待归类" }[record.action] || "待归类";
+    const fieldName = document.createElement("span");
+    fieldName.className = "arf-learn-field";
+    fieldName.textContent = record.fieldLabel || "未命名字段";
+    line.append(badge, fieldName);
+    if (isOtherPage) {
+      const page = document.createElement("span");
+      page.className = "arf-learn-page";
+      page.textContent = record.pageTitle ? `${record.hostname} · ${record.pageTitle}` : record.hostname || "其他页面";
+      line.append(page);
+    }
+
+    const target = document.createElement("div");
+    target.className = "arf-learn-target";
+    target.append(document.createTextNode("→ "));
+    target.append(renderLearningSectionControl(record));
+    if (record.target?.sectionKey) {
+      const schemaSection = getSchemaSection(record.target.sectionKey);
+      if (schemaSection?.kind === "repeat" || record.target.sectionKind === "repeat") {
+        target.append(document.createTextNode(" / "));
+        target.append(renderLearningItemControl(record));
+      }
+      target.append(document.createTextNode(` / ${record.target.label || record.fieldLabel}`));
+    }
+
+    const values = document.createElement("div");
+    values.className = "arf-learn-values";
+    if (record.action === "alias" && record.aliasOf) {
+      const hint = document.createElement("div");
+      hint.className = "arf-learn-hint";
+      hint.textContent = `值与「${record.aliasOf}」相同：只记住这个网站叫它「${record.fieldLabel}」，下次直接匹配。`;
+      body.append(hint);
+    }
+    if (record.oldValue) {
+      const old = document.createElement("s");
+      old.textContent = formatCandidateValue(record.oldValue, 80);
+      values.append(old, document.createTextNode(" → "));
+    }
+    const next = document.createElement("strong");
+    next.textContent = formatCandidateValue(record.newValue, 160);
+    values.append(next);
+
+    body.append(line, target, values);
+
+    const ignore = document.createElement("button");
+    ignore.type = "button";
+    ignore.className = "arf-learn-ignore";
+    ignore.title = "忽略这一项";
+    ignore.textContent = "×";
+    ignore.addEventListener("click", () => {
+      ignoreLearningRecord(record.id);
+    });
+
+    item.append(checkWrap, body, ignore);
+    return item;
+  }
+
+  function renderLearningSectionControl(record) {
+    if (record.action === "update") {
+      const text = document.createElement("span");
+      text.textContent = record.target?.sectionTitle || record.target?.sectionKey || "";
+      return text;
+    }
+
+    const select = document.createElement("select");
+    select.title = "选择写入哪个模块";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "选择模块…";
+    select.append(placeholder);
+    for (const section of PROFILE_SCHEMA) {
+      const option = document.createElement("option");
+      option.value = section.key;
+      option.textContent = section.title;
+      select.append(option);
+    }
+    select.value = record.target?.sectionKey || "";
+    select.addEventListener("change", () => {
+      const nextKey = select.value;
+      const resolved = resolveLearningAddTarget(nextKey, record.fieldLabel, null);
+      record.action = resolved.action;
+      record.target = resolved.target;
+      record.selected = resolved.selected;
+      record.userAdjusted = true;
+      renderLearningPanel();
+      scheduleLearningSync();
+    });
+    return select;
+  }
+
+  function renderLearningItemControl(record) {
+    const sectionKey = record.target?.sectionKey || "";
+    if (record.action === "update") {
+      const text = document.createElement("span");
+      text.textContent = record.target?.itemTitle || `第 ${Number(record.target?.itemIndex) + 1} 条`;
+      return text;
+    }
+
+    const items = getProfileSectionItems(sectionKey);
+    const schemaSection = getSchemaSection(sectionKey);
+    const select = document.createElement("select");
+    select.title = "选择写入哪一条";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "选择归属…";
+    select.append(placeholder);
+    items.forEach((_item, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = describeProfileItem(sectionKey, index);
+      select.append(option);
+    });
+    const fresh = document.createElement("option");
+    fresh.value = "-1";
+    fresh.textContent = `新增一条${schemaSection?.itemLabel || ""}`;
+    select.append(fresh);
+    select.value = Number.isInteger(record.target?.itemIndex) ? String(record.target.itemIndex) : "";
+    select.addEventListener("change", () => {
+      const value = select.value;
+      record.target.itemIndex = value === "" ? null : Number(value);
+      record.target.itemTitle = value === "" || value === "-1" ? "" : describeProfileItem(sectionKey, Number(value));
+      record.selected = isLearningRecordReady(record);
+      record.userAdjusted = true;
+      renderLearningPanel();
+      scheduleLearningSync();
+    });
+    return select;
+  }
+
+  function ignoreLearningRecord(id) {
+    const record = findLearningRecord(id);
+    if (record && learningBaseline) {
+      const entry = learningBaseline.fields.get(record.fieldId);
+      if (entry) {
+        entry.ignoredValue = record.newValue;
+      }
+    }
+    const wasOtherPage = learningOtherRecords.some((item) => item.id === id);
+    removeLearningRecord(id, { silent: true });
+    if (wasOtherPage) {
+      void sendRuntimeMessage({ type: "OJAF_DISCARD_LEARNING_RECORDS", payload: { ids: [id] } }).catch(() => {});
+    }
+    commitLearningRecords();
+  }
+
+  async function discardAllLearningRecords() {
+    if (learningBaseline) {
+      for (const record of learningRecords) {
+        const entry = learningBaseline.fields.get(record.fieldId);
+        if (entry) {
+          entry.ignoredValue = record.newValue;
+        }
+      }
+    }
+    learningRecords = [];
+    learningOtherRecords = [];
+    try {
+      await sendRuntimeMessage({ type: "OJAF_DISCARD_LEARNING_RECORDS", payload: { all: true } });
+      setLearningPanelStatus("已忽略全部修改记录。");
+    } catch (error) {
+      setLearningPanelStatus(`清理失败：${formatErrorMessage(error)}`, true);
+    }
+    renderFloatingStatus();
+    renderLearningPanel();
+  }
+
+  async function applySelectedLearningRecords() {
+    const selected = getAllLearningRecords().filter((record) => record.selected && isLearningRecordReady(record));
+    if (selected.length === 0) {
+      setLearningPanelStatus("请先勾选要写入的项。", true);
+      return;
+    }
+
+    learningPanelBusy = true;
+    renderLearningPanel();
+    setLearningPanelStatus(`正在写入 ${selected.length} 项到本机资料库...`);
+    try {
+      const result = await sendRuntimeMessage({ type: "OJAF_APPLY_LEARNING", payload: { records: selected } });
+      const appliedIds = new Set(Array.isArray(result?.appliedIds) ? result.appliedIds : []);
+      if (learningBaseline) {
+        for (const record of learningRecords) {
+          if (!appliedIds.has(record.id)) {
+            continue;
+          }
+          const entry = learningBaseline.fields.get(record.fieldId);
+          if (entry) {
+            entry.baselineValue = record.newValue;
+            if (entry.candidate) {
+              entry.candidate = { ...entry.candidate, value: record.newValue };
+              entry.filled = true;
+            }
+            const element = findFieldElement(entry.field);
+            if (element) {
+              markElement(element, "filled", `已写回资料库: ${record.target?.sectionTitle || ""} / ${record.target?.label || record.fieldLabel}`);
+            }
+          }
+        }
+      }
+      learningRecords = learningRecords.filter((record) => !appliedIds.has(record.id));
+      learningOtherRecords = learningOtherRecords.filter((record) => !appliedIds.has(record.id));
+      await refreshCurrentProfile({ force: true });
+      const errorNote = Array.isArray(result?.errors) && result.errors.length > 0 ? `，${result.errors.length} 项失败` : "";
+      setLearningPanelStatus(`已写入 ${result?.applied || 0} 项到本机资料库${errorNote}。设置页会自动刷新显示（若已打开且有未保存修改，请先处理提示）。`, Boolean(errorNote));
+    } catch (error) {
+      setLearningPanelStatus(`写入失败：${formatErrorMessage(error)}`, true);
+    } finally {
+      learningPanelBusy = false;
+      renderFloatingStatus();
+      renderLearningPanel();
+      scheduleLearningSync();
+    }
+  }
+
+  async function aiClassifyLearningRecords(options = {}) {
+    const targets = getAllLearningRecords().filter(
+      (record) => (record.action === "unresolved" || record.action === "custom") && !(options.auto && record.aiClassified)
+    );
+    if (targets.length === 0) {
+      return;
+    }
+
+    const catalogFields = [];
+    const catalogSections = [];
+    for (const section of PROFILE_SCHEMA) {
+      const sectionFields = section.fields.map((label, index) => ({
+        path: `schema.${section.key}.${index}`,
+        label: `${section.title} / ${label}`,
+        aliases: [label, section.title]
+      }));
+      catalogFields.push(...sectionFields);
+      catalogSections.push({ key: section.key, title: section.title, fields: sectionFields });
+    }
+
+    const scan = {
+      url: location.href,
+      hostname: location.hostname,
+      title: normalizeText(document.title, 120),
+      fields: targets.map((record) => ({
+        fieldId: record.id,
+        type: "text",
+        label: record.fieldLabel,
+        placeholder: "",
+        required: false,
+        section: record.fieldCategory || "",
+        nearbyText: [record.fieldCategory, record.fieldLabel].filter(Boolean).join(" "),
+        options: []
+      }))
+    };
+
+    learningPanelBusy = true;
+    renderLearningPanel();
+    setLearningPanelStatus(options.auto ? "正在自动用 AI 归类未匹配字段，只发送字段名称..." : "正在用 AI 归类未匹配字段，只发送字段名称...");
+    targets.forEach((record) => {
+      record.aiClassified = true;
+    });
+    try {
+      const response = await sendRuntimeMessage({
+        type: "OJAF_MAP_FIELDS",
+        payload: { scan, profileCatalog: { sections: catalogSections, fields: catalogFields } }
+      });
+      let resolved = 0;
+      for (const mapping of Array.isArray(response?.mappings) ? response.mappings : []) {
+        const match = /^schema\.([^.]+)\.(\d+)$/.exec(String(mapping?.sourcePath || ""));
+        const record = findLearningRecord(mapping?.fieldId);
+        if (!match || !record || Number(mapping.confidence || 0) < 0.5) {
+          continue;
+        }
+        const schemaSection = getSchemaSection(match[1]);
+        const label = schemaSection?.fields?.[Number(match[2])];
+        if (!schemaSection || !label) {
+          continue;
+        }
+        const isRepeat = schemaSection.kind === "repeat";
+        const keepItem = record.target?.sectionKey === schemaSection.key && Number.isInteger(record.target?.itemIndex);
+        let itemIndex = isRepeat ? (keepItem ? record.target.itemIndex : resolveLearningItemIndex(null, schemaSection.key)) : null;
+
+        // AI says the page label names schema field `label`. If that field already holds the
+        // typed value somewhere in the section, this is a synonym label, not a new value.
+        const normalizedValue = normalizeComparableValue(record.newValue);
+        const sameValueEntry = getCurrentProfileEntries().find(
+          (entry) => entry?.hasValue && getEntrySectionKey(entry) === schemaSection.key && normalizeMatchKey(entry.label) === normalizeMatchKey(label) && normalizeComparableValue(entry.value) === normalizedValue
+        );
+        if (sameValueEntry) {
+          itemIndex = isRepeat ? getEntryItemIndex(sameValueEntry) : null;
+          record.action = "alias";
+          record.aliasOf = label;
+        } else {
+          record.action = "add";
+          record.aliasOf = "";
+        }
+        record.target = {
+          sectionKey: schemaSection.key,
+          sectionTitle: schemaSection.title,
+          sectionKind: isRepeat ? "repeat" : "simple",
+          kind: record.action === "alias" ? "custom" : "values",
+          label: record.action === "alias" ? normalizeText(record.fieldLabel, 80) : label,
+          itemIndex,
+          itemLabel: schemaSection.itemLabel || "",
+          itemTitle: Number.isInteger(itemIndex) && itemIndex >= 0 ? describeProfileItem(schemaSection.key, itemIndex) : ""
+        };
+        record.selected = isLearningRecordReady(record);
+        record.userAdjusted = true;
+        resolved += 1;
+      }
+      setLearningPanelStatus(
+        resolved > 0
+          ? `${options.auto ? "已自动用 AI 归类" : "AI 已归类"} ${resolved} 项，请检查后写入。`
+          : options.auto ? "AI 未能归类剩余字段，可以手动选择模块。" : "AI 没有给出可用的归类，可以手动选择模块。",
+        resolved === 0 && !options.auto
+      );
+    } catch (error) {
+      setLearningPanelStatus(`AI 归类失败：${formatErrorMessage(error)}`, true);
+    } finally {
+      learningPanelBusy = false;
+      renderLearningPanel();
+      scheduleLearningSync();
+    }
+  }
 
   function setNativeValue(element, value) {
     const stringValue = value == null ? "" : String(value);
@@ -6386,6 +8266,48 @@
     element.checked = shouldCheck;
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  // ---- Opt-in AI option matching (B). Only low-sensitivity choice fields ever reach the API. ----
+  const AI_VALUE_ALLOWED_LABEL = /学历|学位|学习形式|学习方式|教育类型|培养方式|学校类别|录取批次|政治面貌|婚姻|民族|性别|国籍|血型|健康|证件类型|证件号码类型|工作年限|职称|奖励等级|奖惩层级|奖惩类型|掌握程度|听说|读写|刊物层级|专利类型|外语种类|语种|期望工作城市|面试城市|意向城市|工作城市|工作地|城市|地点|现居住城市|是否|有无|能否|接受|服从|简历来源|信息来源|户籍类型|升学类型|实践方式|学制|年级|在读|全日制|类型|类别|状态|形式|方式|等级|程度|层级/;
+  const AI_VALUE_DENIED_LABEL = /姓名|电话|手机|邮箱|邮件|证件号码$|身份证号|护照|地址|微信|QQ|学号|编号|号码|联系人|证明人|银行|密码|薪资|收入|工资|籍贯|户籍$|生源地|出生|家庭|亲属|紧急/;
+
+  function isAiValueMatchingAllowed(label) {
+    const text = normalizeText(label, 80);
+    return Boolean(text) && !AI_VALUE_DENIED_LABEL.test(text) && AI_VALUE_ALLOWED_LABEL.test(text);
+  }
+
+  async function aiPickOption(field, candidate, value, optionTexts) {
+    if (!aiValueMatchingEnabled || !currentApiUsable) {
+      return null;
+    }
+    const label = candidate?.fieldLabel || field?.inferredLabel || inferFieldLabel(field) || "";
+    const sourceLabel = candidate?.sourceLabel || "";
+    if (!isAiValueMatchingAllowed(label) && !isAiValueMatchingAllowed(sourceLabel)) {
+      return null;
+    }
+    const options = [...new Set((optionTexts || []).map((text) => normalizeText(text, 120)).filter((text) => text && !LEARNING_PLACEHOLDER_VALUE.test(text)))];
+    if (options.length < 2 || options.length > 80 || !normalizeText(value)) {
+      return null;
+    }
+    const cacheKey = `${normalizeMatchKey(label)}|${normalizeText(value, 200)}|${options.join("\u0001")}`;
+    if (aiOptionMatchCache.has(cacheKey)) {
+      return aiOptionMatchCache.get(cacheKey);
+    }
+    let result = null;
+    try {
+      const response = await sendRuntimeMessage({
+        type: "OJAF_MATCH_OPTION",
+        payload: { fieldLabel: label, value, options, context: normalizeText(field?.section || "", 120) }
+      });
+      if (response && Number(response.index) >= 0 && Number(response.confidence || 0) >= 0.6) {
+        result = { option: response.option, confidence: Number(response.confidence), reason: response.reason || "" };
+      }
+    } catch {
+      result = null;
+    }
+    aiOptionMatchCache.set(cacheKey, result);
+    return result;
   }
 
   function setSelectValue(element, value) {
@@ -6591,6 +8513,10 @@
     if (message.type === "OJAF_CLEAR_MARKS") {
       clearMarks();
       return {};
+    }
+
+    if (message.type === "OJAF_OPEN_LEARNING_PANEL") {
+      return openLearningPanel();
     }
 
     return undefined;
